@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Fix: Inkling 2 Mini (`inklingmini`) failed to load** ("unknown model architecture: 'inkling2_loop'", found on an A100). ggml-org's GGUFs use the loop architecture, which llama.cpp only loads from b12600 on. Inkling now runs on its own image, `server-cuda-b12602` (the first published one with it; every Summon flag and speculative type checked against its source); all other models stay on the tested b12429. Its cache estimate was also half the real size: the loop build gives each repeated pass its own cache slots, so it's 8 global slots, 32 KB/token (was 16 KB). The VRAM fit now reflects that.
 - **Inkling 2 Mini on Ollama** (`robit/inkling-2-mini:orin-iq4-xs`, community row 17, opt-in): bartowski's IQ4_XS language GGUF + the BF16 vision projector (15.0 GB), with Ollama's native `inkling2` renderer/parser for tool calls and thinking. Needs Ollama >= 0.40.18. Sized conservatively (every looped pass assumed to keep its own cache: 32 KB/token + 256 MB): ~20 GB at 128K, so it fits 24 GB cards; too big for 16 GB. The `inklingmini` llama.cpp row (DSpark draft, 1M context) stays the faster option.
 - **Fix: models that ship their own `num_ctx`** (Inkling's Ollama build bakes in 8K, which overrode Summon's 128K server default) now get the context Summon sized for the card. Failed Ollama pulls suggest updating Ollama instead of exiting silently.
 

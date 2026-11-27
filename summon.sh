@@ -104,6 +104,8 @@ SUMMON_VERSION=1.2.0
 # llama.cpp models (one runs at a time; all share the image, container, data folder and server tuning)
 # ======================================================================================================
 LC_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda-b12429   # llama.cpp b12429 (2026-11-16), CUDA 12.8
+# Newer builds for models b12429 can't load (per-model LC_IMG). Every other model stays on the tested b12429.
+LC_IMAGE_B12602=ghcr.io/ggml-org/llama.cpp:server-cuda-b12602   # first published image with arch inkling2_loop (b12600)
 LC_NAME=summon
 LC_OLD_NAMES=(nanbeige)                         # container names used by earlier versions of this script
 LC_CTX_TIERS=(1048576 524288 393216 327680 262144 196608 131072 98304 65536 49152 32768)   # each model uses those <= LC_CTX_TRAIN
@@ -114,6 +116,7 @@ LC_OVERHEAD_MB=3584                             # CUDA context + compute buffers
 LC_DIRS=(/root/.nanbeige /var/lib/nanbeige /var/lib/docker/nanbeige-data)
 LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen38obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
 lc_model() {   # $1 = model id: sets the LC_* settings of that model
+  LC_IMG=$LC_IMAGE              # llama.cpp image for this model (a newer build when the default can't load it)
   LC_LORA="" LC_EXTRA_BYTES=0   # optional LoRA adapter: "file|bytes|sha256|repo URL" (loaded with --lora)
   LC_FILE_SEP=-                 # weights file = $LC_FILE_PREFIX$LC_FILE_SEP$QUANT.gguf (mradermacher uses ".")
   LC_TEMPLATE=""                # optional chat template replacing the GGUF's own: "file|sha256|URL" (--chat-template-file)
@@ -402,8 +405,13 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
         "IQ4_NL|17627940768|cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4"
       )
       LC_CTX_TRAIN=1048576
-      LC_KV_F16=$(( 4 * 8 * 256 * 2 ))             # 16384 bytes/token (4 global layers only; the 20 local
-                                                   # layers' 1024-token window cache is ~84 MB - planner ignores it)
+      # ggml-org's GGUFs declare arch inkling2_loop, which llama.cpp only loads from b12600 on (b12429: "unknown model
+      # architecture"; found on an A100, 2026-11-27). The loop build expands the cache at load: "the cache slots after
+      # the physical layers repeat the core [6, 18) for each later pass" (b12602 src/models/models.h). So the global
+      # layers 5 and 23 get 1 slot and 11 and 17 get 3 each: 8 global slots x 8 KV heads x (128 K + 128 V) at f16.
+      LC_IMG=$LC_IMAGE_B12602
+      LC_KV_F16=$(( 8 * 8 * 256 * 2 ))             # 32768 bytes/token (8 global cache slots; the 40 local window
+                                                   # slots x 1024 tokens are ~160 MB - covered by the overhead)
       LC_TEMP=1.0 LC_TOP_P=0.95 LC_TOP_K="" LC_KWARGS=""
       LC_DRAFT_KIND=dspark LC_DRAFT_KV_F16=$(( 4 * 256 * 2 ))   # draft-head cache: estimate
       LC_DRAFT="dspark-Inkling-2-Mini-Q8_0.gguf|503889952|3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0|https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main"
@@ -1060,7 +1068,7 @@ if [ "$ACTION" = uninstall ]; then
   fi
   if [ "$TARGET" != ollama ]; then
     stop_llamacpp
-    if command -v docker >/dev/null; then docker rmi "$LC_IMAGE" >/dev/null 2>&1 || true; fi
+    if command -v docker >/dev/null; then docker rmi "$LC_IMAGE" "$LC_IMAGE_B12602" >/dev/null 2>&1 || true; fi
     for d in "${LC_DIRS[@]}"; do rm -rf "$d"; done
     docker rmi "$TUNNEL_IMAGE" >/dev/null 2>&1 || true
     grep -q '^C_ENGINE=llamacpp' "$CONNECT_STATE" 2>/dev/null && rm -f "$CONNECT_STATE"
@@ -1638,7 +1646,7 @@ install_llamacpp() {
       echo "     + draft ${LC_DRAFT%%|*} ($(( $(echo "$LC_DRAFT" | cut -d'|' -f2) / 1048576 )) MB) from $(echo "$LC_DRAFT" | cut -d'|' -f4 | sed 's#/resolve/main##')"
       (( LC_DRAFT_PAD )) && echo "     + pad its vocabulary to the 33B's once (python:3.12-slim container, gguf 0.19.0)"
     fi
-    echo "  3. Pull $LC_IMAGE"
+    echo "  3. Pull $LC_IMG"
     echo "  4. Start llama-server: $LC_TITLE $QUANT_SEL, -c $CTX_SEL, $KV_TYPE_SEL cache, $( (( EXPERTS_RAM )) && echo "experts in RAM + ${MOE_CACHE_MB} MB GPU expert cache" || echo "all layers on the GPU"),"
     echo "     temp ${TEMPERATURE} / top_p ${TOP_P}${TOP_K:+ / top_k $TOP_K}, speculation: $( [ "${SPEC:-}" = off ] && echo off || { (( LC_DRAFT_ON )) && echo "$LC_DRAFT_KIND draft$( [ "$LC_DRAFT_KIND" = dspark ] || echo " + n-gram")" || echo n-gram; }), host-RAM prompt cache"
     [ -n "$LC_KWARGS" ] && echo "     chat template: $LC_KWARGS"
@@ -1696,7 +1704,7 @@ install_llamacpp() {
   local FILE LORA_FILE="" LORA_BYTES LORA_SHA LORA_REPO DRAFT_FILE="" DRAFT_SRC="" PART_FILES=() p pf pb ps need=0 free
   FILE=$(lc_file "$QUANT_SEL")
   mkdir -p "$DDIR/models"
-  docker pull -q "$LC_IMAGE" >/dev/null 2>&1 & local PULL_PID=$!   # pull the ~3 GB image during the download
+  docker pull -q "$LC_IMG" >/dev/null 2>&1 & local PULL_PID=$!   # pull the ~3 GB image during the download
   if (( ${#LC_PARTS[@]} )); then   # split GGUF: every file, each verified; llama.cpp opens the first and finds the rest
     for p in "${LC_PARTS[@]}"; do
       IFS='|' read -r pf pb ps <<< "$p"; pf="$LC_FILE_PREFIX$LC_FILE_SEP$QUANT_SEL-$pf.gguf"; PART_FILES+=("$pf")
@@ -1738,7 +1746,7 @@ install_llamacpp() {
   [ -n "$OTHERS" ] && echo "Other model files in $DDIR/models (kept, switching back is instant): $OTHERS"
 
   # --- Start (or replace) the server ---
-  wait "$PULL_PID" || docker pull -q "$LC_IMAGE" >/dev/null   # retry in the foreground so a pull error shows
+  wait "$PULL_PID" || docker pull -q "$LC_IMG" >/dev/null   # retry in the foreground so a pull error shows
   stop_ollama; stop_llamacpp; wait_port_free
   (( TUNNEL_ON )) && BIND=127.0.0.1   # the tunnel reaches it locally; nothing else needs the raw port
   local KEY_FILE="" DOCKER_ARGS=()
@@ -1794,7 +1802,7 @@ install_llamacpp() {
   # -ctv q8_0 needs Flash Attention (-fa on). -np 1: one slot, the whole context for one conversation.
   # --cache-reuse: reuse cached K/V chunks when an agent edits earlier messages. --jinja: native XML tool calls.
   docker run -d --name "$LC_NAME" --restart unless-stopped --gpus all \
-    -v "$DDIR/models:/models:ro" "${DOCKER_ARGS[@]}" -p "$BIND:$PORT:8080" "$LC_IMAGE" \
+    -v "$DDIR/models:/models:ro" "${DOCKER_ARGS[@]}" -p "$BIND:$PORT:8080" "$LC_IMG" \
     -m "/models/$FILE" --alias "$LC_ALIAS" --host 0.0.0.0 --port 8080 \
     --jinja \
     -c "$CTX_SEL" -np 1 -ngl 999 --fit off -fa on -ctk "$KV_TYPE_SEL" -ctv "$KV_TYPE_SEL" \
