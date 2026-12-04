@@ -37,6 +37,7 @@
 #     Inkling 2 Mini [inklingmini]     TML's looped MoE (26B/3.4B active): agentic top of class, 1M context
 #     Uncensored (OBLITERATUS abliterations; never pre-selected), see OBLITERATUS.md:
 #       [qwen38obl] Qwen3.8 27B  [ornith9bobl] Ornith 1.5 9B  [feyospace] feyospace-s1 (cybersecurity ~28B)
+#       [qwen4obl] Qwen4 35B-A3B (hybrid MoE, 1M context; llama.cpp b12973)
 #       [deepseek41obl] DeepSeek V4.1 Flash 748B MoE (96 GB card + ~130 GB RAM, or ~160 GB VRAM across cards)
 #   Ollama: a ranked list of other open models (Qwen3.8 27B, Qwen3.6 35B-A3B, Gemma 4 ...), sized to the card.
 #
@@ -106,6 +107,7 @@ SUMMON_VERSION=1.2.0
 LC_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda-b12429   # llama.cpp b12429 (2026-11-16), CUDA 12.8
 # Newer builds for models b12429 can't load (per-model LC_IMG). Every other model stays on the tested b12429.
 LC_IMAGE_B12602=ghcr.io/ggml-org/llama.cpp:server-cuda-b12602   # first published image with arch inkling2_loop (b12600)
+LC_IMAGE_B12973=ghcr.io/ggml-org/llama.cpp:server-cuda-b12973   # first published image with Qwen4 (PR #33626, in b12969)
 LC_NAME=summon
 LC_OLD_NAMES=(nanbeige)                         # container names used by earlier versions of this script
 LC_CTX_TIERS=(1048576 524288 393216 327680 262144 196608 131072 98304 65536 49152 32768)   # each model uses those <= LC_CTX_TRAIN
@@ -114,7 +116,7 @@ LC_OVERHEAD_MB=3584                             # CUDA context + compute buffers
 # Sysbox runtime can't bind into nested containers, so the first folder that mounts wins. (Named after the first
 # model for compatibility: earlier downloads are found again.)
 LC_DIRS=(/root/.nanbeige /var/lib/nanbeige /var/lib/docker/nanbeige-data)
-LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen38obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
+LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen38obl qwen4obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
 lc_model() {   # $1 = model id: sets the LC_* settings of that model
   LC_IMG=$LC_IMAGE              # llama.cpp image for this model (a newer build when the default can't load it)
   LC_LORA="" LC_EXTRA_BYTES=0   # optional LoRA adapter: "file|bytes|sha256|repo URL" (loaded with --lora)
@@ -493,6 +495,39 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
       LC_DRAFT_TITLE="feyospace's built-in MTP layer" LC_DRAFT_GAIN="faster decoding, no extra download (speed-up not yet measured)"
       LC_REF_Q=Q4_K_M
       LC_SPEED_NOTE="Thinking on: long reasoning before answers. Not measured on Summon."
+      ;;
+    qwen4obl)
+      # Qwen4 35B-A3B OBLITERATED (OBLITERATUS, Apache-2.0, 2026-12-04): abliterated Qwen/Qwen4-35B-A3B, refusals
+      # removed by representation surgery (no fine-tuning). Vendor (unverified): 842-prompt gauntlet 9.4% -> 92.4%
+      # compliance, HumanEval 92.7 -> 96.3, MMLU-Pro-280 74.6 -> 75.4, GPQA precision 88.4 -> 89.2. OBLITERATUS ships
+      # BF16 safetensors only; these are dmognie's GGUFs (converted with llama.cpp a4e5552, no imatrix; repo rev
+      # 6a04ed5; text only, no mmproj). Arch qwen4exp needs llama.cpp >= b12969 (Qwen4, PR #33626): first published
+      # image b12973 - every Summon flag and spec type checked in its source (2026-12-04).
+      # Read from the GGUFs (2026-12-04): 40 layers = 30 Gated DeltaNet (fixed state) + 10 QSA sparse-attention layers
+      # (2 KV heads x (256 K + 256 V), indexer keys 128 wide, raw + pooled). Upper bound 10 x (2048 + 512) B at f16.
+      # 256 experts / 8 active (52-58% of each file). A per-layer n-gram embedding table (PLE, 128 x 160M rows) is
+      # 37-43% of each file (13.1 GB in Q4_K_M, 20.3 GB in Q6_K/Q8_0): kept in system RAM (-ot ...=CPU, as the GGUF
+      # card, Unsloth and ggml-org recommend); LC_HOST_PCT takes the smallest share, so the VRAM fit is conservative.
+      # The GGUFs dropped the MTP block (header says 1 nextn layer, no blk.40 tensors): no draft, n-gram only.
+      # Template: Qwen's own (in the GGUF): XML tool calls (qwen3-coder parser), thinking on by default.
+      # Card settings, thinking mode: temp 0.7, top_p 0.95, min_p 0.08, top_k off; max_tokens >= 8192.
+      LC_TITLE="Qwen4 35B-A3B OBLITERATED" LC_ALIAS=qwen4-35b-obliterated
+      LC_BLURB="Uncensored Qwen4 MoE (3B active), 1M context. PLE table in RAM"
+      LC_IMG=$LC_IMAGE_B12973
+      LC_CTX_TRAIN=1048576          # GGUF context_length
+      LC_REPO=https://huggingface.co/dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF/resolve/6a04ed5bc9d472aec0bd130ad5d40d6bc7143d66
+      LC_FILE_PREFIX=Qwen4-35B-A3B-OBLITERATED
+      LC_QUANTS=(   # dmognie's GGUFs, best first: "quant|bytes|sha256"
+        "Q8_0|59078061088|d3ca8df19aa68a98fc632e9772c27b6ce109ba3615a4fe859d4075e507f628d9"
+        "Q6_K|50601079840|b4b40e09c4b6cc17729e7f01c4cef417a9591e7ee65eeba42650784b5244b7e6"
+        "Q4_K_M|35521101856|b14e4a66884b55ad21b83acbfd48855bbca8ad4d7d76d5b1aae7473798a8ad7a"
+      )
+      LC_EXPERT_PCT=52 LC_HOST_PCT=36
+      LC_KV_F16=$(( 10 * 2 * 512 * 2 + 10 * 2 * 128 * 2 ))   # 25600 bytes/token (upper bound)
+      LC_TEMP=0.7 LC_TOP_P=0.95 LC_TOP_K="" LC_KWARGS=""
+      LC_ARGS=(-ot "per_layer_token_embd=CPU" --min-p 0.08)
+      LC_REF_Q=Q4_K_M
+      LC_SPEED_NOTE="~3B active per token. Thinking on: give clients max_tokens >= 8192. Not measured on Summon."
       ;;
     deepseek41obl)
       # DeepSeek V4.1 Flash 1017 OBLITERATED (OBLITERATUS, MIT, 2026-10-23): abliterated DeepSeek V4.1 Flash, a 748B MoE
@@ -979,7 +1014,7 @@ while (( $# )); do
     --version) echo "summon $SUMMON_VERSION"; exit 0 ;;
     -h|--help) sed -n '2,/^set -e/p' "$0" | sed -e '/^set -e/d' -e 's/^# \{0,1\}//'; exit 0 ;;
     -y) YES=1 ;;
-    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
+    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
     -*) echo "Unknown option: $1"; exit 1 ;;
     *) [ -z "$PORT" ] || { echo "Only one port argument is accepted: '$1'"; exit 1; }; PORT=$1 ;;
   esac
@@ -1051,7 +1086,7 @@ fi
 
 # --- Uninstall: one engine by name, or both (a llama.cpp model name means the whole llama.cpp engine) ---
 if [ "$ACTION" = uninstall ]; then
-  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
+  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
   DIRS=()
   if [ "$TARGET" != ollama ]; then for d in "${LC_DIRS[@]}"; do [ -d "$d" ] && DIRS+=("$d"); done; fi
   if [ "$TARGET" != llamacpp ]; then
@@ -1068,7 +1103,7 @@ if [ "$ACTION" = uninstall ]; then
   fi
   if [ "$TARGET" != ollama ]; then
     stop_llamacpp
-    if command -v docker >/dev/null; then docker rmi "$LC_IMAGE" "$LC_IMAGE_B12602" >/dev/null 2>&1 || true; fi
+    if command -v docker >/dev/null; then docker rmi "$LC_IMAGE" "$LC_IMAGE_B12602" "$LC_IMAGE_B12973" >/dev/null 2>&1 || true; fi
     for d in "${LC_DIRS[@]}"; do rm -rf "$d"; done
     docker rmi "$TUNNEL_IMAGE" >/dev/null 2>&1 || true
     grep -q '^C_ENGINE=llamacpp' "$CONNECT_STATE" 2>/dev/null && rm -f "$CONNECT_STATE"
@@ -1304,7 +1339,7 @@ HAS_WHIPTAIL=0; command -v whiptail >/dev/null && HAS_WHIPTAIL=1
 case "${ENGINE:-}" in llamacpp|llama.cpp) ENGINE=nanbeige ;; esac
 if [ -z "${ENGINE:-}" ] && { [ -n "${ONLY:-}" ] || [ -n "${FAST:-}" ]; }; then ENGINE=ollama; fi
 case "${ENGINE:-}" in
-  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
+  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
   *) echo "ENGINE must be one of: ${LC_MODEL_IDS[*]} ollama (got '$ENGINE')"; exit 1 ;;
 esac
 OL_PICK=""

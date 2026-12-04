@@ -4,7 +4,7 @@
 
 ```bash
 curl -fsSL https://codyvolckmar.github.io/summon/install.sh | bash      # menu: pick any model that fits
-./summon.sh qwen38obl          # or go straight to one model
+./summon.sh qwen38obl          # or go straight to one model (qwen4obl, ornith9bobl, ...)
 ./summon.sh --dry-run          # preview the plan for your machine, nothing installed
 ```
 
@@ -15,6 +15,7 @@ Added in Summon after v1.1.0 (2026-11-20). They cover every OBLITERATUS model pu
 | Summon id | Model | Engine | 24 GB card | 48 GB card | Bigger machines |
 |---|---|---|---|---|---|
 | `qwen38obl` | [Qwen3.8 27B OBLITERATED](https://huggingface.co/OBLITERATUS/Qwen3.8-27B-OBLITERATED) (V3) | llama.cpp | 128K, Q4_K_M | 256K, Q8_0 | |
+| `qwen4obl` | [Qwen4 35B-A3B OBLITERATED](https://huggingface.co/OBLITERATUS/Qwen4-35B-A3B-OBLITERATED) (MoE, 3B active) | llama.cpp (b12973) | 128K, Q4_K_M, experts in RAM (~64 GB RAM) | 128K, Q8_0 | 1M context |
 | `ornith9bobl` | [Ornith 1.5 9B OBLITERATED](https://huggingface.co/OBLITERATUS/Ornith-1.5-9B-OBLITERATED) | llama.cpp | 256K, Q8_0 | 256K, Q8_0 | |
 | `feyospace` | [feyospace-s1 OBLITERATED](https://huggingface.co/OBLITERATUS/feyospace-s1-obliterated) (cybersecurity, ~28B) | llama.cpp | 128K, Q4_K_M | 256K, Q8_0 | |
 | `deepseek41obl` | [DeepSeek V4.1 Flash OBLITERATED](https://huggingface.co/OBLITERATUS/DeepSeek-V4.1-Flash-1017-obliterated) (748B MoE) | llama.cpp | not offered | not offered | 96 GB card + ~130 GB free RAM, or ~160 GB VRAM across cards |
@@ -31,6 +32,13 @@ Running these by hand is easy to get subtly wrong. Here's what Summon handles.
 - Its GGUFs ship a 506-byte chat template with an empty-think prefill and no tool support, so tool calls never come back as tool calls. Summon serves Qwen3.8's official template instead (same tokenizer, pinned revision, sha256-checked) with `enable_thinking: false`. That gives the same no-think behaviour and working tools.
 - It uses the card's agent settings: temperature 0.2 and repetition penalty 1.15. The card calls the penalty critical, because without it greedy decoding loops on tool calls.
 - The built-in MTP layer is used for speculative decoding.
+
+**Qwen4 35B-A3B OBLITERATED**
+- OBLITERATUS ships BF16 safetensors only, so Summon uses [dmognie's GGUFs](https://huggingface.co/dmognie/Qwen4-35B-A3B-OBLITERATED-GGUF) (pinned revision, sha256-checked). They carry Qwen's own template (XML tool calls, thinking on).
+- Qwen4 needs llama.cpp from Dec 3 or later, so this model runs on its own image, `server-cuda-b12973`; the rest of Summon stays on the tested b12429.
+- Qwen4's per-layer n-gram embedding table is 37-43% of each file (13-20 GB). It stays in system RAM (`-ot per_layer_token_embd=CPU`), so it never takes VRAM: Q8_0 at 128K needs ~41 GB of VRAM. On 24 GB cards the experts go to RAM too.
+- The card's thinking-mode sampling: temperature 0.7, top-p 0.95, min-p 0.08. Give clients `max_tokens` of 8192 or more.
+- The GGUFs dropped the MTP block, so there's no draft model, only n-gram speculation. Vendor benchmarks only, unverified.
 
 **Ornith 1.5 9B OBLITERATED**
 - Thinking is off, as the card recommends to avoid thinking loops. The GGUF's own template already has tools.
