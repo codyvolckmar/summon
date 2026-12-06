@@ -681,12 +681,19 @@ trap run_exit_cmds EXIT
 APT_UPDATED=0
 apt_get() {   # install packages; runs apt-get update once per run first (fresh pods have no package lists)
   if (( ! APT_UPDATED )); then
-    apt-get update -qq; APT_UPDATED=1
+    if ! apt-get update -qq; then
+      echo "apt-get update failed (no network, or a broken apt source). Its output:"
+      apt-get update || exit 1
+    fi
+    APT_UPDATED=1
     # Minimal images lack apt-utils, so every install prints "debconf: delaying package configuration, since
     # apt-utils is not installed". Harmless, but noisy: install it first (~1 MB), quietly, best effort.
     dpkg -s apt-utils >/dev/null 2>&1 || apt-get install -y -qq apt-utils >/dev/null 2>&1 || true
   fi
-  apt-get install -y -qq "$@" >/dev/null
+  if ! apt-get install -y -qq "$@" >/dev/null 2>&1; then   # quiet on success, loud on failure
+    echo "apt-get install failed for: $*. Its output:"
+    apt-get install -y -qq "$@" || exit 1
+  fi
 }
 
 # --- Branding: banner + whiptail theme (steel blue; your own NEWT_COLORS wins) ---
@@ -762,10 +769,13 @@ lock_port() {   # $1 = external port, $2 = docker|host
     if [ -z "$allow" ]; then read -rp "Public IP allowed to use port $port (blank = open to everyone): " allow || true; fi
     # A private source address means the provider NATs inbound traffic: every client would look the same.
     if [[ $allow =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
-      echo "WARNING: your SSH session comes from a private address ($allow), so this host can't see real client IPs."
-      echo "Port lock left unchanged (none on a first install). Set ALLOW_IP=<your public IP> only if you know"
-      echo "inbound traffic keeps its source IP here."
-      return 0
+      echo "WARNING: your SSH session comes from a private address ($allow), so this host can't see real client IPs:"
+      echo "an IP lock would block you, and no lock at all would leave an unauthenticated port open to the internet."
+      echo "Pick one:"
+      echo "  TUNNEL=1 $SELF ...           public HTTPS URL, the port itself stays on 127.0.0.1"
+      echo "  ALLOW_IP=<your public IP>     only if your provider passes the client's real address through"
+      echo "  ALLOW_IP=any                  open to everyone, on purpose"
+      exit 1
     fi
   fi
   [ -n "$allow" ] && [ "$allow" != any ] || { unlock "$parent"; echo "Port $port is open to everyone (no ALLOW_IP)."; return 0; }
@@ -836,6 +846,11 @@ apply_access() {   # $1 = docker|host
 # The key is generated once and kept in the data folder, so clients keep working across reruns and model
 # switches. API_KEY=<value> sets your own, API_KEY=none turns it off (back to IP locking), --new-key rotates it.
 SUMMON_HOME=${HOME:-/root}/.summon
+# How to name this script in hints: the file it runs from, or where install.sh saves it when the script arrived on
+# stdin (curl ... | bash), so a piped run still prints a command the user can copy.
+SELF_FILE=${BASH_SOURCE[0]:-}                       # the file this is running from (empty when piped in)
+[ -r "$SELF_FILE" ] || SELF_FILE=""
+SELF=${SELF_FILE:-$SUMMON_HOME/summon.sh}           # how to name it in hints
 CONNECT_STATE=$SUMMON_HOME/connect.env
 TUNNEL_NAME=summon-tunnel
 TUNNEL_IMAGE=cloudflare/cloudflared:2026.11.1      # Cloudflare quick tunnel: free, no account, HTTPS
@@ -875,8 +890,27 @@ save_connect() {   # remember how to reach the server, for --connect
   chmod 600 "$CONNECT_STATE"
 }
 print_connect() {   # reads $CONNECT_STATE: chat page, endpoint and copy-paste setup for common agents
-  # shellcheck disable=SC1090
-  . "$CONNECT_STATE"
+  # Read the keys one by one instead of sourcing the file: a truncated or hand-edited state file must fail with a
+  # plain message, not run whatever is in it ("27B: command not found" and the script dies under set -e).
+  local C_ENGINE="" C_URL="" C_MODEL="" C_TITLE="" C_CTX="" C_REASON="" C_KEYFILE="" C_TUNNEL="" C_CHAT=""
+  local k v seen=0
+  if [ ! -s "$CONNECT_STATE" ]; then
+    echo "No Summon server set up yet (nothing in $CONNECT_STATE). Run $SELF first."; return 1
+  fi
+  while IFS='=' read -r k v; do
+    [ -n "${k//[[:space:]]/}" ] || continue
+    case $k in
+      C_ENGINE|C_URL|C_MODEL|C_TITLE|C_CTX|C_REASON|C_KEYFILE|C_TUNNEL|C_CHAT)
+        printf -v "$k" '%s' "${v//\\ / }"; seen=$((seen + 1)) ;;   # %q-saved values: unescape the spaces
+      *)
+        echo "$CONNECT_STATE has a line Summon didn't write ($k...); it may be corrupt or half-written."
+        echo "Delete it and run $SELF again:   rm -f $CONNECT_STATE"; return 1 ;;
+    esac
+  done < "$CONNECT_STATE"
+  if (( seen < 8 )) || [ -z "$C_URL" ] || ! [[ $C_CTX =~ ^[0-9]+$ ]]; then
+    echo "$CONNECT_STATE is incomplete (truncated write?). Delete it and run $SELF again:   rm -f $CONNECT_STATE"
+    return 1
+  fi
   local url=$C_URL key=ollama https=0 t
   if [ "$C_TUNNEL" = 1 ]; then t=$(tunnel_url); [ -n "$t" ] && url=$t; fi
   [[ $url == https://* ]] && https=1
@@ -884,11 +918,11 @@ print_connect() {   # reads $CONNECT_STATE: chat page, endpoint and copy-paste s
   local base="$url/v1" out=$((C_CTX >= 65536 ? 32768 : C_CTX / 4))
   cat <<EOF
 
-==== Connect ====  (show this again: $0 --connect)
+==== Connect ====  (show this again: $SELF --connect)
 $( [ "$C_CHAT" = 1 ] && echo "  Chat in your browser:  $url   (it asks for the API key once)" )
   Base URL:  $base
   Model:     $C_MODEL        Context window: $C_CTX tokens
-  API key:   $key$( [ -n "$C_KEYFILE" ] && echo "   (kept in $C_KEYFILE; rotate: $0 --new-key ...)" )
+  API key:   $key$( [ -n "$C_KEYFILE" ] && echo "   (kept in $C_KEYFILE; rotate: $SELF --new-key ...)" )
 $( [[ $url == *"<this-host>"* ]] && echo "  Replace <this-host> with this machine's public address (or rerun with PUBLIC_HOST=... / TUNNEL=1)." )
 -- Hermes Agent: ~/.hermes/config.yaml (or run: hermes model -> Custom endpoint)
 model:
@@ -914,9 +948,9 @@ model:
 
 -- Cursor: Settings > Models > API Keys: OpenAI API Key = the key above, Override OpenAI Base URL = $base,
    then add a custom model named $C_MODEL. Cursor calls models from its own servers, so it needs a public HTTPS URL:
-$( if (( https )); then echo "   this one is (TUNNEL=1). It changes when the tunnel restarts: rerun $0 --connect for the current one."
+$( if (( https )); then echo "   this one is (TUNNEL=1). It changes when the tunnel restarts: rerun $SELF --connect for the current one."
    elif [ "$C_ENGINE" = ollama ]; then echo "   not available for Ollama models here; use a llama.cpp model with TUNNEL=1."
-   else echo "   rerun with TUNNEL=1 (e.g. TUNNEL=1 $0 PORT) to get one."; fi )
+   else echo "   rerun with TUNNEL=1 (e.g. TUNNEL=1 $SELF PORT) to get one."; fi )
 EOF
 }
 
@@ -955,7 +989,7 @@ OL_UNIT=/etc/systemd/system/summon-ollama.service
 start_ollama_server() {   # systemd service if available (survives reboots), else a screen session
   if has_systemd; then
     local self lock=""
-    self=$(readlink -f "$0")
+    self=$(readlink -f "$SELF")
     # A reboot clears iptables: re-apply the IP lock once the server is up (Ollama has no API keys).
     [ "$ACCESS" != local ] && [ -n "${LOCKED_TO:-}" ] && [ "$LOCKED_TO" != any ] && \
       lock="ExecStartPost=-/usr/bin/env ALLOW_IP=$LOCKED_TO /bin/bash $self --lock $PORT"
@@ -990,7 +1024,7 @@ UNIT
   else
     OLLAMA_HOST=$BIND:$PORT OLLAMA_CONTEXT_LENGTH=$OL_CTX_MAX OLLAMA_KV_CACHE_TYPE="$KV_TYPE" \
       screen -dmS ollama ollama serve
-    OL_MODE="screen session (no systemd here: rerun $0 after a reboot)"
+    OL_MODE="screen session (no systemd here: rerun $SELF after a reboot)"
   fi
 }
 wait_port_free() {   # after stopping our servers: give them 5 s to let go, then refuse a port someone else holds
@@ -998,8 +1032,8 @@ wait_port_free() {   # after stopping our servers: give them 5 s to let go, then
   for i in 1 2 3 4 5; do curl -s --max-time 1 -o /dev/null "http://127.0.0.1:$PORT" || return 0; sleep 1; done
   # curl proves an HTTP holder; ss names any other kind of listener on the port
   local holder; holder=$(ss -ltn 2>/dev/null | awk -v p=":$PORT" '$4 ~ p"$" {print $4; exit}')
-  [ -n "$holder" ] && echo "Port $PORT is already in use (listening: $holder). Pick another port: $0 <port>" \
-    || echo "Port $PORT is already in use by another server. Pick another port: $0 <port>"
+  [ -n "$holder" ] && echo "Port $PORT is already in use (listening: $holder). Pick another port: $SELF <port>" \
+    || echo "Port $PORT is already in use by another server. Pick another port: $SELF <port>"
   exit 1
 }
 
@@ -1018,7 +1052,22 @@ while (( $# )); do
     --verify) VERIFY_SHA256=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --version) echo "summon $SUMMON_VERSION"; exit 0 ;;
-    -h|--help) sed -n '2,/^set -e/p' "$0" | sed -e '/^set -e/d' -e 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)   # the header comment block is the help text: print it from the file this runs from
+      if [ -n "$SELF_FILE" ]; then sed -n '2,/^set -e/p' "$SELF_FILE" | sed -e '/^set -e/d' -e 's/^# \{0,1\}//'
+      else   # piped (curl ... | bash): there is no file to read, so print the commands and where the rest lives
+        echo "Summon $SUMMON_VERSION - your GPU, your model, your API."
+        echo
+        echo "  $SELF [PORT]                  the wizard: one menu with every model that fits this card"
+        echo "  $SELF MODEL_ID [PORT]         skip the menu (nanbeige, qwen38pi, ornith35b, ornith9b, thinkingcap,"
+        echo "                                bonsai27b, bonsai25, granite42, daisyrose, inklingmini, qwen38obl,"
+        echo "                                qwen4obl, ornith9bobl, feyospace, deepseek41obl, ollama)"
+        echo "  $SELF --auto [PORT]           no questions: the recommended model, context and weights"
+        echo "  $SELF status | --connect | --lock [PORT] | --uninstall [llamacpp|ollama] [-y]"
+        echo "  $SELF --dry-run [PORT]        plan only, installs nothing   (--version for the version)"
+        echo
+        echo "Full option list (CTX, QUANT, ONLY, TUNNEL, ALLOW_IP, ...): the header comments of the script."
+      fi
+      exit 0 ;;
     -y) YES=1 ;;
     nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
     -*) echo "Unknown option: $1"; exit 1 ;;
@@ -1037,10 +1086,19 @@ if [ "$ACTION" = lock ]; then
   MODE=""
   if [ -n "$PORT" ]; then
     MODE=host
-    if lc_running && [ "$(lc_port)" = "$PORT" ]; then MODE=docker; fi
+    if lc_running; then
+      if [ "$(lc_port)" = "$PORT" ]; then MODE=docker; else
+        # A published container port skips INPUT: locking $PORT would quietly do nothing.
+        echo "llama.cpp is serving on port $(lc_port), not $PORT. An INPUT rule for $PORT can't reach a published"
+        echo "container port. Lock the one it serves: $SELF --lock $(lc_port)"
+        exit 1
+      fi
+    elif ol_running && [ -n "$(ol_port)" ] && [ "$(ol_port)" != "$PORT" ]; then
+      echo "Note: the running Ollama server listens on $(ol_port), not $PORT; this rule locks $PORT (e.g. for the next start)."
+    fi
   elif lc_running; then MODE=docker; PORT=$(lc_port)
   elif ol_running; then MODE=host; PORT=$(ol_port); fi
-  [ -n "$MODE" ] || { echo "No running server found, and no port passed: $0 --lock PORT"; exit 1; }
+  [ -n "$MODE" ] || { echo "No running server found, and no port passed: $SELF --lock PORT"; exit 1; }
   if (( DRY_RUN )); then
     echo "DRY RUN: would lock port $PORT to your IP ($MODE mode). Nothing done."
     exit 0
@@ -1051,9 +1109,10 @@ fi
 
 # --- Connect: print the chat page, endpoint and client setup of the server we started last ---
 if [ "$ACTION" = connect ]; then
-  [ -s "$CONNECT_STATE" ] || { echo "No Summon server set up yet (nothing in $CONNECT_STATE). Run $0 first."; exit 1; }
+  [ -s "$CONNECT_STATE" ] || { echo "No Summon server set up yet (nothing in $CONNECT_STATE). Run $SELF first."; exit 1; }
   lc_running || ol_running || echo "Note: no Summon server is running right now; this is the last one set up."
-  print_connect; exit 0
+  print_connect || exit 1
+  exit 0
 fi
 
 # --- Status: what's running, where, how fast ---
@@ -1080,13 +1139,13 @@ if [ "$ACTION" = status ]; then
     echo "  Engine:    Ollama on port ${p:-?}, $how"
     OLLAMA_HOST=127.0.0.1:${p:-11434} ollama ps 2>/dev/null | sed 's/^/  /'
   else
-    echo "  No Summon server is running. Start one: $0"
+    echo "  No Summon server is running. Start one: $SELF"
   fi
   if command -v nvidia-smi >/dev/null; then
     nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits 2>/dev/null |
       awk -F', ' '{printf "  GPU:       %s, %d / %d MB VRAM, %d%% busy\n", $1, $2, $3, $4}'
   fi
-  echo "  Connect:   $0 --connect      Logs: docker logs -f summon / journalctl -u summon-ollama -f"
+  echo "  Connect:   $SELF --connect      Logs: docker logs -f summon / journalctl -u summon-ollama -f"
   exit 0
 fi
 
@@ -1098,13 +1157,13 @@ if [ "$ACTION" = uninstall ]; then
   if [ "$TARGET" != llamacpp ]; then
     for d in /root/.ollama /usr/share/ollama ${OLLAMA_MODELS:+"$OLLAMA_MODELS"}; do [ -d "$d" ] && DIRS+=("$d"); done
   fi
-  USED=$(du -shc "${DIRS[@]}" 2>/dev/null | tail -1 | cut -f1)
+  USED=""; (( ${#DIRS[@]} )) && USED=$(du -shc "${DIRS[@]}" 2>/dev/null | tail -1 | cut -f1)   # (no du on "")
   if (( DRY_RUN )); then
-    echo "DRY RUN: would remove ${TARGET:-llama.cpp and Ollama} and delete ${DIRS[*]:-(no model folders found)} (~${USED:-0}). Nothing done."
+    echo "DRY RUN: would remove ${TARGET:-llama.cpp and Ollama} and delete ${DIRS[*]:-(no model folders found)}${USED:+ (~$USED)}. Nothing done."
     exit 0
   fi
   if (( ! YES )); then
-    read -rp "Remove ${TARGET:-llama.cpp and Ollama} and DELETE the model files in ${DIRS[*]:-(none)} (~${USED:-0})? [y/N] " a || true
+    read -rp "Remove ${TARGET:-llama.cpp and Ollama} and DELETE the model files in ${DIRS[*]:-(none)}${USED:+ (~$USED)}? [y/N] " a || true
     [[ $a == [yY]* ]] || { echo "Cancelled."; exit 0; }
   fi
   if [ "$TARGET" != ollama ]; then
@@ -1133,7 +1192,7 @@ if [ "$ACTION" = uninstall ]; then
     getent group ollama >/dev/null && groupdel ollama 2>/dev/null || true
     echo "Ollama and all its models removed."
   fi
-  echo "Freed ~${USED:-0}."
+  [ -n "$USED" ] && echo "Freed ~$USED."
   exit 0
 fi
 
@@ -1325,7 +1384,7 @@ if (( DRY_RUN )) && [ -n "${SUMMON_GPU:-}" ]; then
   [[ $g_mb =~ ^[0-9]+$ && $g_n =~ ^[1-9][0-9]*$ ]] || { echo "SUMMON_GPU must look like \"RTX 3090:24576\" (name:MB[:cards])"; exit 1; }
   GPU_INFO=$(for ((k = 0; k < g_n; k++)); do echo "$g_name, $g_mb, $(( g_mb - 500 ))"; done)
 else
-  command -v nvidia-smi >/dev/null || { echo "nvidia-smi not found - no NVIDIA GPU/driver? (Preview: SUMMON_GPU=\"RTX 3090:24576\" $0 --dry-run)"; exit 1; }
+  command -v nvidia-smi >/dev/null || { echo "nvidia-smi not found - no NVIDIA GPU/driver? (Preview: SUMMON_GPU=\"RTX 3090:24576\" $SELF --dry-run)"; exit 1; }
   GPU_INFO=$(nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits)
 fi
 GPU_COUNT=$(echo "$GPU_INFO" | wc -l)
@@ -1433,9 +1492,9 @@ if [ -z "${ENGINE:-}" ] || { [ "$ENGINE" = ollama ] && [ -z "${ONLY:-}" ]; }; th
       DEF_ROW=-1; for i in "${!RANKS[@]}"; do (( MCTX[i] )) && { DEF_ROW=$i; break; }; done
       if (( DEF_ROW >= 0 )); then
         echo "The only Ollama model that fits is an opt-in row, which Summon never picks for you: ${MNAME[DEF_ROW]}"
-        echo "Name it yourself: ONLY=$((DEF_ROW+1)) ENGINE=ollama $0 $PORT   (or drop --auto/GO for the menu)"
+        echo "Name it yourself: ONLY=$((DEF_ROW+1)) ENGINE=ollama $SELF $PORT   (or drop --auto/GO for the menu)"
       else
-        echo "Nothing on Ollama fits either: run ./summon.sh --auto for a llama.cpp model, or use a bigger card."
+        echo "Nothing on Ollama fits either: run $SELF --auto for a llama.cpp model, or use a bigger card."
       fi
       exit 1
     fi
@@ -1456,7 +1515,7 @@ if [ -z "${ENGINE:-}" ] || { [ "$ENGINE" = ollama ] && [ -z "${ONLY:-}" ]; }; th
     PICKED=_h1
     MENU_TRIES=0
     while [[ $PICKED == _* ]]; do   # a header or the gap: show the menu again
-      (( ++MENU_TRIES > 3 )) && { echo "No model chosen yet. Name one: $0 <model> <port>   (list: $0 --help)"; exit 1; }
+      (( ++MENU_TRIES > 3 )) && { echo "No model chosen yet. Name one: $SELF <model> <port>   (list: $SELF --help)"; exit 1; }
       PICKED=$(CHOOSE_NOTAGS=1 CHOOSE_W=150 CHOOSE_TEXTLINES=1 choose "Summon v$SUMMON_VERSION - ${GPU_COUNT}x $GPU_NAME, $((FREE_MB/1024)) GB" \
         "Which model do you want to run? Pre-selected: best at 128K. Size = weights ~VRAM@context, max = longest context." \
         "$DEF_ENGINE" "${ITEMS[@]}") || { echo "Cancelled."; exit 0; }
@@ -1485,7 +1544,7 @@ fetch_gguf() {   # $1 = repo URL, $2 = file, $3 = bytes, $4 = sha256 -> $DDIR/mo
       REMOTE_SHA=$(echo "$META" | awk -F': ' 'tolower($1)=="x-linked-etag" {gsub(/"/,"",$2); print $2; exit}')
       if [ -n "$REMOTE_SIZE" ] && [ "$REMOTE_SIZE" != "$BYTES" ]; then
         echo "HF reports $REMOTE_SIZE bytes for $FILE but this script expects $BYTES (repacked file?)."
-        echo "Update the file table for $LC_ID in $0 before retrying."; exit 1
+        echo "Update the file table for $LC_ID in $SELF before retrying."; exit 1
       fi
       if [ -n "$REMOTE_SHA" ] && [ "$REMOTE_SHA" != "$SHA" ]; then
         echo "Note: HF's sha256 for $FILE differs from the script's table; using HF's value."
@@ -1747,8 +1806,8 @@ install_llamacpp() {
     echo "  7. Print the chat page URL, the API key and setup for Hermes, pi, opencode, OpenClaw and Cursor"
     echo
     echo "Endpoint: http://$HOST_HINT:$PORT/v1   model: $LC_ALIAS   context window: $CTX_SEL   chat page: http://$HOST_HINT:$PORT"
-    echo "Run it for real:       $0 $LC_ID $PORT"
-    echo "Same, without menus:   CTX=$CTX_SEL QUANT=$QUANT_SEL DRAFT=$( (( LC_DRAFT_ON )) && echo on || echo off) $0 $LC_ID $PORT"
+    echo "Run it for real:       $SELF $LC_ID $PORT"
+    echo "Same, without menus:   CTX=$CTX_SEL QUANT=$QUANT_SEL DRAFT=$( (( LC_DRAFT_ON )) && echo on || echo off) $SELF $LC_ID $PORT"
     return 0
   fi
 
@@ -1765,12 +1824,24 @@ install_llamacpp() {
   # --- Docker + NVIDIA container toolkit (rented pods often have no systemd: start dockerd directly) ---
   local RESTART_DOCKER=""
   if ! command -v nvidia-ctk >/dev/null; then
-    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor --yes -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-    curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-      | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+    # Download, then process: a piped curl that fails would leave an empty keyring / apt list and fail later,
+    # far from the cause (and there is no pipefail in this script).
+    local CTK_KEY CTK_LIST
+    CTK_KEY=$(mktemp) CTK_LIST=$(mktemp)
+    curl -fsSL --retry 3 --connect-timeout 20 -o "$CTK_KEY" https://nvidia.github.io/libnvidia-container/gpgkey \
+      || { rm -f "$CTK_KEY" "$CTK_LIST"; echo "Couldn't download NVIDIA's container-toolkit key (check the network)."; exit 1; }
+    gpg --dearmor --yes -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg "$CTK_KEY" \
+      || { rm -f "$CTK_KEY" "$CTK_LIST"; echo "Couldn't convert NVIDIA's container-toolkit key."; exit 1; }
+    curl -fsSL --retry 3 --connect-timeout 20 -o "$CTK_LIST" https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+      || { rm -f "$CTK_KEY" "$CTK_LIST"; echo "Couldn't download NVIDIA's container-toolkit apt list (check the network)."; exit 1; }
+    sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' "$CTK_LIST" \
       > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+    rm -f "$CTK_KEY" "$CTK_LIST"
+    [ -s /etc/apt/sources.list.d/nvidia-container-toolkit.list ] \
+      || { echo "NVIDIA's container-toolkit apt list came back empty."; exit 1; }
     APT_UPDATED=0; apt_get nvidia-container-toolkit   # new repo: needs its own apt-get update
-    nvidia-ctk runtime configure --runtime=docker >/dev/null
+    nvidia-ctk runtime configure --runtime=docker >/dev/null \
+      || { echo "nvidia-ctk couldn't configure the Docker runtime."; exit 1; }
     RESTART_DOCKER=1
   fi
   if [ -d /run/systemd/system ]; then
@@ -1902,7 +1973,7 @@ install_llamacpp() {
     if ! docker ps --format '{{.Names}}' | grep -qx "$LC_NAME" || [ "$(docker inspect -f '{{.RestartCount}}' "$LC_NAME" 2>/dev/null)" != 0 ]; then
       docker update --restart=no "$LC_NAME" >/dev/null 2>&1 || true
       echo "The server stopped. Last log lines:"; docker logs --tail 25 "$LC_NAME" 2>&1
-      echo "If it ran out of memory, rerun with a smaller context, e.g.: CTX=$(( CTX_SEL / 2 )) $0 $LC_ID $PORT"; exit 1
+      echo "If it ran out of memory, rerun with a smaller context, e.g.: CTX=$(( CTX_SEL / 2 )) $SELF $LC_ID $PORT"; exit 1
     fi
     curl -fs --max-time 5 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"' && break
     sleep 2
@@ -1944,7 +2015,7 @@ install_llamacpp() {
   echo "  Logs:        docker logs -f $LC_NAME          Monitor: btop / nvidia-smi"
   local REASON=true; [[ $LC_KWARGS == *'"enable_thinking": false'* ]] && REASON=false
   save_connect llamacpp "$URL" "$LC_ALIAS" "$LC_TITLE" "$CTX_SEL" "$REASON" "$KEY_FILE" "$TUNNEL_ON" 1
-  print_connect
+  print_connect || true   # already set up; a copy problem here must not fail the install
 }
 
 # ======================================================================================================
@@ -1961,7 +2032,14 @@ install_ollama() {
       apt_get "${APT_PKGS[@]}"
       apt_get btop bmon >/dev/null 2>&1 || echo "Note: optional monitors (btop/bmon) unavailable, continuing."
     fi
-    command -v ollama >/dev/null || curl -fsSL https://ollama.com/install.sh | sh
+    if ! command -v ollama >/dev/null; then
+      # Download first: curl ... | sh would run an empty script and exit 0 if the download failed.
+      OLLAMA_INST=$(mktemp)
+      curl -fsSL --retry 3 --connect-timeout 20 -o "$OLLAMA_INST" https://ollama.com/install.sh \
+        || { rm -f "$OLLAMA_INST"; echo "Couldn't download Ollama's installer (check the network); Ollama isn't installed."; exit 1; }
+      sh "$OLLAMA_INST" || { rm -f "$OLLAMA_INST"; echo "Ollama's installer failed (see its output above)."; exit 1; }
+      rm -f "$OLLAMA_INST"
+    fi
   fi
 
   # What to pull: the model picked in the menu, or the rows in ONLY=1,3 (several at once, no menu)
@@ -1970,7 +2048,7 @@ install_ollama() {
   if [ -n "${ONLY:-}" ]; then
     for t in ${ONLY//,/ }; do
       if [[ "$t" =~ ^[0-9]+$ ]] && (( t >= 1 && t <= N )); then SEL+=($((t-1))); ONLY_PICKS+=" $t"
-      else echo "Ignoring invalid row in ONLY: '$t' (rows 1..$N: $0 --help)"; fi
+      else echo "Ignoring invalid row in ONLY: '$t' (rows 1..$N: $SELF --help)"; fi
     done
     (( ${#SEL[@]} )) || { echo "ONLY=${ONLY} has no valid Ollama rows (1..$N)."; exit 1; }
   elif [ -n "$OL_PICK" ]; then
@@ -2030,7 +2108,7 @@ install_ollama() {
   for i in "${SEL[@]}"; do
     OLLAMA_HOST=127.0.0.1:$PORT ollama pull "${REF[i]}" || {
       echo "Pulling ${REF[i]} failed. If Ollama says it needs a newer version, update it:"
-      echo "  curl -fsSL https://ollama.com/install.sh | sh     then rerun $0"; exit 1; }
+      echo "  curl -fsSL https://ollama.com/install.sh | sh     then rerun $SELF"; exit 1; }
     want=$(( MCTX[i] ? MCTX[i] : OL_CTX_MIN ))
     own=$(OLLAMA_HOST=127.0.0.1:$PORT ollama show --parameters "${REF[i]}" 2>/dev/null | awk '$1=="num_ctx" {print $2; exit}')
     if [ "$want" != "$OL_CTX_MAX" ] || { [ -n "$own" ] && [ "$own" != "$want" ]; }; then
@@ -2068,7 +2146,7 @@ install_ollama() {
     local i0=${SEL[0]}
     save_connect ollama "http://$(public_host):$PORT" "${REF[i0]}" "${MNAME[i0]}" "$(( MCTX[i0] ? MCTX[i0] : OL_CTX_MIN ))" \
       "$( [[ ${CAPS[i0]} == *R* ]] && echo true || echo false)" "" 0 0
-    print_connect
+    print_connect || true   # already set up; a copy problem here must not fail the install
   fi
 }
 
