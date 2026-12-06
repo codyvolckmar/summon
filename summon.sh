@@ -942,7 +942,13 @@ stop_llamacpp() {
 }
 stop_ollama() {
   systemctl disable --now summon-ollama >/dev/null 2>&1 || true
-  screen -S ollama -X quit 2>/dev/null || true; unlock INPUT
+  screen -S ollama -X quit 2>/dev/null || true
+  # ollama.com's installer enables and starts its own "ollama" unit (and nohups a server where there is no
+  # systemd). That second server must not stay: it answers on 11434 with neither the API key nor the IP lock,
+  # holds VRAM Summon counted as free, and comes back on every reboot.
+  systemctl disable --now ollama >/dev/null 2>&1 || true
+  pkill -x ollama 2>/dev/null || true
+  unlock INPUT
 }
 has_systemd() { [ -d /run/systemd/system ] && command -v systemctl >/dev/null; }
 OL_UNIT=/etc/systemd/system/summon-ollama.service
@@ -1212,7 +1218,9 @@ model_mb() {   # download size of an Ollama registry ref (or a HF GGUF), in MB; 
   local name=${1%%:*} tag=latest
   [[ $1 == *:* ]] && tag=${1##*:}
   [[ $name == */* ]] || name="library/$name"
-  curl -fsSL -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+  # Bounded: a hung registry must not stall the whole menu (every ref is looked up in parallel, then waited on).
+  curl -fsSL --max-time 20 --retry 2 --retry-delay 2 \
+    -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
     "https://registry.ollama.ai/v2/$name/manifests/$tag" 2>/dev/null \
     | grep -o '"size":[0-9]*' | awk -F: '{s+=$2} END{if (s) print int(s/1048576)}'
 }
@@ -1254,6 +1262,14 @@ ol_prepare() {   # sets KV_TYPE/KV_PCT/QUANT_ORDER, the per-model arrays (REF, Q
     for r in $r8 $r4; do model_mb "$r" > "$SIZE_DIR/$(echo "$r" | tr '/:' '__')" & done
   done
   wait
+  # A failed lookup (no DNS, proxy, rate limit) must not read as "this model is too big for your card".
+  OL_SIZES_MISSING=0
+  local size_file
+  for size_file in "$SIZE_DIR"/*; do [ -s "$size_file" ] || OL_SIZES_MISSING=$(( OL_SIZES_MISSING + 1 )); done
+  if (( OL_SIZES_MISSING )); then
+    echo "Warning: couldn't look up $OL_SIZES_MISSING model size(s) at registry.ollama.ai; those rows are"
+    echo "         marked \"size unknown\" rather than too big. Check the network and rerun, or name one: ONLY=<row>."
+  fi
   cached_mb() { cat "$SIZE_DIR/$(echo "$1" | tr '/:' '__')" 2>/dev/null; }
 
   # Per model: the best option that fits -> REF (tag to pull), Q, MCTX (0 = too big), GB
@@ -1273,9 +1289,9 @@ ol_prepare() {   # sets KV_TYPE/KV_PCT/QUANT_ORDER, the per-model arrays (REF, Q
       [ -n "$s" ] || continue
       if (( $(ol_need_mb $i $s $c) <= FREE_MB )); then REF[i]=$r Q[i]=$q MCTX[i]=$c GB[i]=$(( $(ol_need_mb $i $s $c) / 1024 )); break; fi
     done
-    if [ -z "${REF[i]}" ]; then   # too big for any option: smallest @64K, flagged
-      if [ -n "$s4" ]; then REF[i]=$r4 Q[i]=4 s=$s4; else REF[i]=$r8 Q[i]=8 s=${s8:-0}; fi
-      GB[i]=$(( $(ol_need_mb $i $s $OL_CTX_MIN) / 1024 ))
+    if [ -z "${REF[i]}" ]; then   # too big for any option (or no size could be looked up): flag it
+      if [ -n "$s4" ]; then REF[i]=$r4 Q[i]=4 s=$s4; else REF[i]=$r8 Q[i]=8 s=$s8; fi
+      if [ -n "$s" ]; then GB[i]=$(( $(ol_need_mb $i $s $OL_CTX_MIN) / 1024 )); else GB[i]="?"; fi
     fi
     [ -z "$r4" ] && Q[i]=""   # own models: single tag, quant not shown
   done
@@ -1286,8 +1302,14 @@ ol_prepare() {   # sets KV_TYPE/KV_PCT/QUANT_ORDER, the per-model arrays (REF, Q
   else REC_TXT="None of the curated models fit in VRAM."; fi
   fit_label() {
     local j=$1 qq=${Q[$1]:+Q${Q[$1]} }
-    if (( MCTX[j] == 0 )); then echo "TOO BIG ~${GB[j]}G@64K"; else echo "${qq}~${GB[j]}G@$((MCTX[j]/1024))K"; fi
+    if (( MCTX[j] == 0 )); then
+      if [ "${GB[j]}" = "?" ]; then echo "size unknown"; else echo "TOO BIG ~${GB[j]}G@64K"; fi
+    else echo "${qq}~${GB[j]}G@$((MCTX[j]/1024))K"; fi
   }
+  return 0
+}
+ol_no_fit_hint() {   # after a "nothing fits" message: separate a network failure from a too-small card
+  (( ${OL_SIZES_MISSING:-0} )) && echo "  $OL_SIZES_MISSING size(s) couldn't be looked up, so some models may be missing here: check the network and rerun."
   return 0
 }
 
@@ -1380,10 +1402,12 @@ if [ -z "${ENGINE:-}" ] || { [ "$ENGINE" = ollama ] && [ -z "${ONLY:-}" ]; }; th
     OL_ITEMS+=("ol:$((i+1))" "$(row "${MNAME[i]}" "$(fit_label $i)" "${NOTE[i]}")")
   done
   if [ "$ENGINE" = ollama ] && (( ${#OL_ITEMS[@]} == 0 )); then
-    echo "ENGINE=ollama: no Ollama model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM); the menu would only offer llama.cpp."; exit 1
+    echo "ENGINE=ollama: no Ollama model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM); the menu would only offer llama.cpp."
+    ol_no_fit_hint; exit 1
   fi
   if (( ${#LC_ITEMS[@]} + ${#OL_ITEMS[@]} == 0 )); then
-    echo "No model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM)."; exit 1
+    echo "No model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM)."
+    ol_no_fit_hint; exit 1
   fi
   if (( ${#LC_ITEMS[@]} && ${#OL_ITEMS[@]} )) && (( MENU_LINES >= ${#LC_ITEMS[@]}/2 + ${#OL_ITEMS[@]}/2 + 3 + 11 )); then
     # (labels must not start with "-": whiptail would read them as options)
@@ -1395,15 +1419,44 @@ if [ -z "${ENGINE:-}" ] || { [ "$ENGINE" = ollama ] && [ -z "${ONLY:-}" ]; }; th
     ITEMS=("${LC_ITEMS[@]}" "${OL_ITEMS[@]}")
   fi
   (( REC >= 0 )) && [ -z "$DEF_ENGINE" ] && DEF_ENGINE="ol:$((REC+1))"
-  [ "$ENGINE" = ollama ] && (( ${#OL_ITEMS[@]} )) && DEF_ENGINE=$( (( REC >= 0 )) && echo "ol:$((REC+1))" || echo "${OL_ITEMS[0]}")
+  # ENGINE=ollama means Ollama: the ranked recommendation only. Opt-in rows (rank "-": community / Hugging Face
+  # builds, several uncensored) are offered but never chosen for you, and a llama.cpp row is never substituted.
+  if [ "$ENGINE" = ollama ]; then
+    if (( REC >= 0 )); then
+      DEF_ENGINE="ol:$((REC+1))"
+    elif (( INTERACTIVE )); then
+      DEF_ENGINE=""; [[ " ${ITEMS[*]} " == *" _h2 "* ]] && DEF_ENGINE=_h2   # leave the cursor on the Ollama group
+      echo "Note: no curated Ollama model fits this card; the Ollama rows below are opt-in and aren't pre-selected."
+    else
+      echo "ENGINE=ollama: no curated Ollama model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM)."
+      ol_no_fit_hint
+      DEF_ROW=-1; for i in "${!RANKS[@]}"; do (( MCTX[i] )) && { DEF_ROW=$i; break; }; done
+      if (( DEF_ROW >= 0 )); then
+        echo "The only Ollama model that fits is an opt-in row, which Summon never picks for you: ${MNAME[DEF_ROW]}"
+        echo "Name it yourself: ONLY=$((DEF_ROW+1)) ENGINE=ollama $0 $PORT   (or drop --auto/GO for the menu)"
+      else
+        echo "Nothing on Ollama fits either: run ./summon.sh --auto for a llama.cpp model, or use a bigger card."
+      fi
+      exit 1
+    fi
+  fi
   DEF_ENGINE=${DEF_ENGINE:-${ITEMS[0]}}
-  [[ $DEF_ENGINE == _* ]] && DEF_ENGINE=${LC_ITEMS[0]:-${OL_ITEMS[0]}}
+  [[ $DEF_ENGINE == _* ]] && [ "$ENGINE" != ollama ] && DEF_ENGINE=${LC_ITEMS[0]:-${ITEMS[0]}}
+  # No menu (piped stdin, GO=1, --auto) that lands on a group header: say what's missing instead of guessing.
+  if (( ! INTERACTIVE )) && [[ $DEF_ENGINE == _* ]]; then
+    echo "No curated model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM)."
+    ol_no_fit_hint
+    echo "Only opt-in Ollama rows fit, and Summon never picks those for you: name one with ONLY=<row> ./summon.sh."
+    exit 1
+  fi
   HIDDEN=("${LC_HIDDEN[@]}" "${OL_HIDDEN[@]}")
   (( ${#HIDDEN[@]} )) && echo "Not offered (too big for this machine): $(IFS=,; echo "${HIDDEN[*]}" | sed 's/,/, /g')"
   if [ -n "${CTX:-}" ] || [ -n "${QUANT:-}" ] || (( ! INTERACTIVE )); then PICKED=$DEF_ENGINE
   else
     PICKED=_h1
+    MENU_TRIES=0
     while [[ $PICKED == _* ]]; do   # a header or the gap: show the menu again
+      (( ++MENU_TRIES > 3 )) && { echo "No model chosen yet. Name one: $0 <model> <port>   (list: $0 --help)"; exit 1; }
       PICKED=$(CHOOSE_NOTAGS=1 CHOOSE_W=150 CHOOSE_TEXTLINES=1 choose "Summon v$SUMMON_VERSION - ${GPU_COUNT}x $GPU_NAME, $((FREE_MB/1024)) GB" \
         "Which model do you want to run? Pre-selected: best at 128K. Size = weights ~VRAM@context, max = longest context." \
         "$DEF_ENGINE" "${ITEMS[@]}") || { echo "Cancelled."; exit 0; }
@@ -1849,7 +1902,7 @@ install_llamacpp() {
     if ! docker ps --format '{{.Names}}' | grep -qx "$LC_NAME" || [ "$(docker inspect -f '{{.RestartCount}}' "$LC_NAME" 2>/dev/null)" != 0 ]; then
       docker update --restart=no "$LC_NAME" >/dev/null 2>&1 || true
       echo "The server stopped. Last log lines:"; docker logs --tail 25 "$LC_NAME" 2>&1
-      echo "If it ran out of memory, rerun with a smaller context, e.g.: CTX=$(( CTX_SEL / 2 )) $0 $PORT"; exit 1
+      echo "If it ran out of memory, rerun with a smaller context, e.g.: CTX=$(( CTX_SEL / 2 )) $0 $LC_ID $PORT"; exit 1
     fi
     curl -fs --max-time 5 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"' && break
     sleep 2
@@ -1925,13 +1978,16 @@ install_ollama() {
   elif (( REC >= 0 )); then
     SEL=("$REC")
   fi
-  (( ${#SEL[@]} )) || { echo "No Ollama model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM); starting an empty server would be pointless."; exit 1; }
+  (( ${#SEL[@]} )) || { echo "No Ollama model fits this machine ($((FREE_MB/1024)) GB VRAM, $((AVAIL_RAM_MB/1024)) GB free RAM); starting an empty server would be pointless."; ol_no_fit_hint; exit 1; }
   (( REC >= 0 )) && echo "$REC_TXT"
   echo "Ollama: $QUANT_ORDER, $KV_TYPE KV cache. Pulling: $(for i in "${SEL[@]}"; do printf '%s ' "${MNAME[i]}"; done)"
 
   # Warn if anything selected won't fit even at Q4 @64K
   local TOO_BIG="" KEEP
-  for i in "${SEL[@]}"; do [ "${MCTX[i]}" = 0 ] && TOO_BIG+="${MNAME[i]} (~${GB[i]}GB @64K)\n"; done
+  for i in "${SEL[@]}"; do
+    [ "${MCTX[i]}" = 0 ] || continue
+    if [ "${GB[i]}" = "?" ]; then TOO_BIG+="${MNAME[i]} (size unknown)\n"; else TOO_BIG+="${MNAME[i]} (~${GB[i]}GB @64K)\n"; fi
+  done
   if [ -n "$TOO_BIG" ] && ! confirm_yesno \
       "Only $((FREE_MB/1024))GB VRAM. These will spill to CPU (slow):\n\n${TOO_BIG}\nPull them anyway? (No = skip them)"; then
     KEEP=(); for i in "${SEL[@]}"; do [ "${MCTX[i]}" = 0 ] || KEEP+=("$i"); done; SEL=("${KEEP[@]}")
@@ -1943,11 +1999,13 @@ install_ollama() {
     echo "Would do (dry run, nothing done):"
     echo "  1. Install what's missing: curl, screen, zstd, Ollama"
     echo "  2. Start Ollama on $BIND:$PORT ($KV_TYPE KV cache, 128K default context, models stay loaded)"
+    echo "     Stop ollama.com's own \"ollama\" service first if the installer started one (Summon serves through summon-ollama)"
     echo "     as $(has_systemd && echo "a systemd service (summon-ollama, starts on boot)" || echo "a screen session (no systemd: not restarted after a reboot)")"
     echo "  3. Access: $(access_text ollama)  (Ollama has no API keys)"
     echo "  4. Pull:"
     for i in "${SEL[@]}"; do
       if (( MCTX[i] )); then echo "       ${REF[i]}  ->  $((MCTX[i]/1024))K context, ~${GB[i]} GB VRAM"
+      elif [ "${GB[i]}" = "?" ]; then echo "       ${REF[i]}  ->  size unknown (registry lookup failed): not sized against this card"
       else echo "       ${REF[i]}  ->  TOO BIG for this card (~${GB[i]} GB at 64K): would spill to the CPU (slow)"; fi
     done
     (( ${#SEL[@]} )) || echo "       (nothing selected)"
