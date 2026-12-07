@@ -35,6 +35,7 @@
 #     Granite 4.2 30B [granite42]      IBM dense 30B reasoning model, native 128K (heavy KV)
 #     DaisyRose 27B [daisyrose]        Qwen3.8 + RL-only agent tuning, official GGUFs, in-file MTP layer
 #     Inkling 2 Mini [inklingmini]     TML's looped MoE (26B/3.4B active): agentic top of class, 1M context
+#     Qwen3.8 27B NVFP4-QAD [qwen38nvfp4] NVIDIA's QAD FP4 build: near-BF16 quality at 4.5 bits (Blackwell-native)
 #     Qwen4 35B-A3B [qwen4]            AA index 25, top open model under 150B; 1M context, in-file MTP (b12973)
 #     Uncensored (OBLITERATUS abliterations; never pre-selected), see OBLITERATUS.md:
 #       [qwen38obl] Qwen3.8 27B  [ornith9bobl] Ornith 1.5 9B  [feyospace] feyospace-s1 (cybersecurity ~28B)
@@ -109,6 +110,7 @@ LC_IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda-b12429   # llama.cpp b12429 (202
 # Newer builds for models b12429 can't load (per-model LC_IMG). Every other model stays on the tested b12429.
 LC_IMAGE_B12602=ghcr.io/ggml-org/llama.cpp:server-cuda-b12602   # first published image with arch inkling2_loop (b12600)
 LC_IMAGE_B12973=ghcr.io/ggml-org/llama.cpp:server-cuda-b12973   # first published image with Qwen4 (PR #33626, in b12969)
+LC_CONVERT_IMG=ghcr.io/ggml-org/llama.cpp:full-b12973           # converter (python + convert_hf_to_gguf.py, CPU only)
 LC_NAME=summon
 LC_OLD_NAMES=(nanbeige)                         # container names used by earlier versions of this script
 LC_CTX_TIERS=(1048576 524288 393216 327680 262144 196608 131072 98304 65536 49152 32768)   # each model uses those <= LC_CTX_TRAIN
@@ -117,12 +119,14 @@ LC_OVERHEAD_MB=3584                             # CUDA context + compute buffers
 # Sysbox runtime can't bind into nested containers, so the first folder that mounts wins. (Named after the first
 # model for compatibility: earlier downloads are found again.)
 LC_DIRS=(/root/.nanbeige /var/lib/nanbeige /var/lib/docker/nanbeige-data)
-LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen4 qwen38obl qwen4obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
+LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen4 qwen38nvfp4 qwen38obl qwen4obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
 lc_model() {   # $1 = model id: sets the LC_* settings of that model
   LC_IMG=$LC_IMAGE              # llama.cpp image for this model (a newer build when the default can't load it)
   LC_LORA="" LC_EXTRA_BYTES=0   # optional LoRA adapter: "file|bytes|sha256|repo URL" (loaded with --lora)
   LC_FILE_SEP=-                 # weights file = $LC_FILE_PREFIX$LC_FILE_SEP$QUANT.gguf (mradermacher uses ".")
   LC_TEMPLATE=""                # optional chat template replacing the GGUF's own: "file|sha256|URL" (--chat-template-file)
+  LC_FP4=0                      # 1 = NVFP4/MXFP4 weights: native tensor cores on Blackwell only (FP4_NATIVE)
+  LC_CONVERT=""                 # "repo|revision|converter args": no GGUF exists, convert the HF checkpoint on this machine
   LC_BLURB=""                   # one-line menu description (the model's own summary, shortened; lives here so it can't drift from the id list)
   LC_ARGS=()                    # extra llama-server arguments (e.g. a repeat penalty the model card requires)
   LC_PARTS=()                   # split GGUF: "NNNNN-of-NNNNN|bytes|sha256" per file, named $prefix$sep$QUANT-$part.gguf
@@ -474,6 +478,34 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
       LC_DRAFT_TITLE="Qwen4's built-in MTP layer" LC_DRAFT_GAIN="faster decoding, no extra download (acceptance unmeasured on Summon)"
       LC_REF_Q=UD-Q4_K_XL
       LC_SPEED_NOTE="~3B active per token; ~160 tok/s reported on an RTX PRO 5000. Thinks a lot: give clients max_tokens >= 8192."
+      ;;
+    qwen38nvfp4)
+      # NVIDIA Qwen3.8-27B-NVFP4-QAD (NVIDIA Open Model Agreement; base Qwen3.8-27B, Apache-2.0; 2026-11-04):
+      # quantization-aware distillation of Qwen3.8 27B into NVFP4 (4-bit weights, FP8 scale per 16): the BF16 teacher
+      # supplies the targets, so quality stays close to BF16 at ~4.5 bits/weight (vs plain post-training FP4, which
+      # lands near Q4_K_M). Mixed precision per NVIDIA ModelOpt: MLP + lm_head NVFP4, linear-attention projections FP8.
+      # NVIDIA ships it for vLLM/SGLang only (ModelOpt safetensors, 19.9 GB, 78 files); no GGUF exists. llama.cpp b12973
+      # converts ModelOpt checkpoints and keeps NVFP4 tensors as GGML NVFP4 (conversion/base.py, modelopt path), so
+      # Summon converts it once on this machine in llama.cpp's own image: text only (no --mmproj: vision stays out,
+      # OCR belongs in a separate tool), MTP layer kept in-file (converter default), FP8 layers -> Q8_0 (--fp8-as-q8,
+      # fast on every CUDA GPU). Size of the result estimated at 20.0 GB (19.9 GB checkpoint - ~0.9 GB vision + Q8_0
+      # overhead): an upper bound for the fit. NVFP4 matmuls run on Blackwell FP4 tensor cores (RTX 50 / RTX PRO /
+      # B200); older GPUs run them in software (works, slower) - the menu says which. Qwen3.8 cache: 16 of 64 layers,
+      # 4 KV heads x 512 -> 64 KB/token + 4 KB for the MTP layer. Sampling: its generation_config (1.0 / 0.95 / 20).
+      LC_TITLE="Qwen3.8 27B QAD (NVIDIA)" LC_ALIAS=qwen3.8-27b-nvfp4-qad
+      LC_BLURB="NVIDIA QAD: Qwen3.8 near-BF16 quality at 4.5 bits. Text only"
+      LC_IMG=$LC_IMAGE_B12973
+      LC_FP4=1
+      LC_CONVERT="nvidia/Qwen3.8-27B-NVFP4-QAD|cd46ab575a5a687f0bc3e54251016fc2cc1a6aef|--outtype auto --fp8-as-q8"
+      LC_REPO=https://huggingface.co/nvidia/Qwen3.8-27B-NVFP4-QAD/resolve/cd46ab575a5a687f0bc3e54251016fc2cc1a6aef
+      LC_FILE_PREFIX=Qwen3.8-27B-QAD
+      LC_QUANTS=("NVFP4|20000000000|convert")   # bytes = estimate of the converted file (see above)
+      LC_KV_F16=$(( 16 * 4 * 512 * 2 ))             # 65536 bytes/token
+      LC_TEMP=1.0 LC_TOP_P=0.95 LC_TOP_K=20 LC_KWARGS=""
+      LC_DRAFT_KIND=mtp-inline LC_DRAFT_KV_F16=$(( 4 * 512 * 2 ))
+      LC_DRAFT_TITLE="Qwen3.8's built-in MTP layer" LC_DRAFT_GAIN="faster decoding, no extra download (acceptance after QAD unmeasured)"
+      LC_REF_Q=NVFP4
+      LC_SPEED_NOTE="FP4 tensor cores on Blackwell; other GPUs emulate FP4 (slower). Converted once on first install."
       ;;
     qwen38obl)
       # Qwen3.8 27B OBLITERATED V3 (OBLITERATUS, Apache-2.0, 2026-08-19): abliterated Qwen3.8 27B, refusals and
@@ -1123,7 +1155,7 @@ while (( $# )); do
       fi
       exit 0 ;;
     -y) YES=1 ;;
-    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
+    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
     -*) echo "Unknown option: $1"; exit 1 ;;
     *) [ -z "$PORT" ] || { echo "Only one port argument is accepted: '$1'"; exit 1; }; PORT=$1 ;;
   esac
@@ -1205,7 +1237,7 @@ fi
 
 # --- Uninstall: one engine by name, or both (a llama.cpp model name means the whole llama.cpp engine) ---
 if [ "$ACTION" = uninstall ]; then
-  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
+  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
   DIRS=()
   if [ "$TARGET" != ollama ]; then for d in "${LC_DIRS[@]}"; do [ -d "$d" ] && DIRS+=("$d"); done; fi
   if [ "$TARGET" != llamacpp ]; then
@@ -1222,7 +1254,7 @@ if [ "$ACTION" = uninstall ]; then
   fi
   if [ "$TARGET" != ollama ]; then
     stop_llamacpp
-    if command -v docker >/dev/null; then docker rmi "$LC_IMAGE" "$LC_IMAGE_B12602" "$LC_IMAGE_B12973" >/dev/null 2>&1 || true; fi
+    if command -v docker >/dev/null; then docker rmi "$LC_IMAGE" "$LC_IMAGE_B12602" "$LC_IMAGE_B12973" "$LC_CONVERT_IMG" >/dev/null 2>&1 || true; fi
     for d in "${LC_DIRS[@]}"; do rm -rf "$d"; done
     docker rmi "$TUNNEL_IMAGE" >/dev/null 2>&1 || true
     grep -q '^C_ENGINE=llamacpp' "$CONNECT_STATE" 2>/dev/null && rm -f "$CONNECT_STATE"
@@ -1451,6 +1483,15 @@ else
 fi
 GPU_COUNT=$(echo "$GPU_INFO" | wc -l)
 GPU_NAME=$(echo "$GPU_INFO" | head -1 | cut -d, -f1)
+# FP4 tensor cores (NVFP4/MXFP4 matmuls) are Blackwell-only: compute capability 10.x (B200/GB200/B300) and 12.x
+# (RTX 50, RTX PRO Blackwell). Ampere/Ada/Hopper run FP4 weights in software. Previews guess from the name (SUMMON_CC=x.y).
+if (( DRY_RUN )) && [ -n "${SUMMON_GPU:-}" ]; then
+  case "$GPU_NAME" in *Blackwell*|*"RTX 50"[0-9][0-9]*|*B200*|*B100*|*B300*|*GB200*|*GB300*) GPU_CC=12.0 ;; *) GPU_CC=8.0 ;; esac
+  GPU_CC=${SUMMON_CC:-$GPU_CC}
+else
+  GPU_CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | sort -V | head -1)
+fi
+FP4_NATIVE=0; [[ ${GPU_CC%%.*} =~ ^[0-9]+$ ]] && (( ${GPU_CC%%.*} >= 10 )) && FP4_NATIVE=1
 FREE_MB=$(echo "$GPU_INFO" | awk -F', ' '{s+=$3} END{print s}')     # free VRAM summed across GPUs
 TOTAL_MB=$(echo "$GPU_INFO" | awk -F', ' '{s+=$2} END{print s}')
 # A server of ours that is still running holds its VRAM, but it gets replaced: count that VRAM as free, or a
@@ -1482,7 +1523,7 @@ HAS_WHIPTAIL=0; command -v whiptail >/dev/null && HAS_WHIPTAIL=1
 case "${ENGINE:-}" in llamacpp|llama.cpp) ENGINE=nanbeige ;; esac
 if [ -z "${ENGINE:-}" ] && { [ -n "${ONLY:-}" ] || [ -n "${FAST:-}" ]; }; then ENGINE=ollama; fi
 case "${ENGINE:-}" in
-  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
+  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
   *) echo "ENGINE must be one of: ${LC_MODEL_IDS[*]} ollama (got '$ENGINE')"; exit 1 ;;
 esac
 OL_PICK=""
@@ -1511,6 +1552,11 @@ if [ -z "${ENGINE:-}" ] || { [ "$ENGINE" = ollama ] && [ -z "${ONLY:-}" ]; }; th
     fi
     # Pre-select only models that run fully on the GPU (experts in RAM work, but are slower and unmeasured)
     [ -z "$DEF_ENGINE" ] && [ "$c" = 131072 ] && [ -n "$q" ] && [[ $kv != *+ram ]] && DEF_ENGINE=$id
+    # Blackwell lane: an FP4 model that reaches 128K on the GPU is the default on FP4-native cards
+    (( LC_FP4 && FP4_NATIVE )) && [ -z "${DEF_FP4:-}" ] && [ "$c" = 131072 ] && [ -n "$q" ] && [[ $kv != *+ram ]] && DEF_FP4=$id
+    if (( LC_FP4 )); then
+      if (( FP4_NATIVE )); then LC_BLURB="FP4-native here. $LC_BLURB"; else LC_BLURB="No FP4 cores here: slower. $LC_BLURB"; fi
+    fi
     [ -n "$q" ] || { LC_HIDDEN+=("$LC_TITLE"); continue; }   # doesn't fit this machine: not offered
     if [[ $kv == *+ram ]]; then fit="$q +RAM@$((c/1024))K"
     else fit="$q ~$(( ($(nb_need_mb "$b" "$c" "$(kv_bytes "$kv")") + LC_OVERHEAD_MB) / 1024 ))G@$((c/1024))K"; fi
@@ -1518,6 +1564,7 @@ if [ -z "${ENGINE:-}" ] || { [ "$ENGINE" = ollama ] && [ -z "${ONLY:-}" ]; }; th
     LC_ITEMS+=("$id" "$(row "$LC_TITLE" "$fit" "$LC_BLURB" "$maxc")")   # blurb from lc_model: can't drift from the id list
   done
   DRAFT=$DRAFT_USER
+  [ -n "${DEF_FP4:-}" ] && DEF_ENGINE=$DEF_FP4
   for i in "${!RANKS[@]}"; do
     if (( MCTX[i] == 0 )); then OL_HIDDEN+=("${MNAME[i]}"); continue; fi   # too big even at 64K: not offered
     OL_ITEMS+=("ol:$((i+1))" "$(row "${MNAME[i]}" "$(fit_label $i)" "${NOTE[i]}")")
@@ -1649,6 +1696,29 @@ fetch_gguf() {   # $1 = repo URL, $2 = file, $3 = bytes, $4 = sha256 -> $DDIR/mo
     mv "$PART" "$MODEL"
   fi
   return 0
+}
+
+convert_hf() {   # $1 repo, $2 revision, $3 converter args, $4 output file: download an HF checkpoint (pinned
+  # revision) and convert it to GGUF once, in llama.cpp's own converter image (nothing installed on the host).
+  local repo=$1 rev=$2 args=$3 out="$DDIR/models/$4" src="$DDIR/models/.src-${4%.gguf}"
+  local stamp="$DDIR/models/.$4.inputs" inputs="$1@$2 $LC_CONVERT_IMG $3" free
+  if [ -f "$out" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$inputs" ]; then echo "Already present: $out"; return 0; fi
+  free=$(df -Pm "$DDIR/models" | awk 'NR==2 {print $4}')
+  if [ -n "$free" ] && (( free < 45 * 1024 )); then
+    echo "Not enough disk: converting $repo needs ~45 GB free in $DDIR/models (checkpoint + GGUF), $((free/1024)) GB free."; exit 1
+  fi
+  rm -f "$out" "$out.part" "$stamp"; mkdir -p "$src"
+  echo "No GGUF exists for $repo: downloading it (pinned ${rev:0:7}) and converting it here, once (~20 GB, ~10-20 min)..."
+  docker pull -q "$LC_CONVERT_IMG" >/dev/null || { echo "Couldn't pull $LC_CONVERT_IMG."; exit 1; }
+  # snapshot_download resumes and checks each file's size/etag; the converter keeps NVFP4 tensors as GGML NVFP4.
+  docker run --rm -v "$DDIR/models:/m" --entrypoint bash "$LC_CONVERT_IMG" -c "
+    set -e
+    python3 -c 'from huggingface_hub import snapshot_download as d; d(\"$repo\", revision=\"$rev\", local_dir=\"/m/${src##*/}\")'
+    cd /app && python3 ./convert_hf_to_gguf.py '/m/${src##*/}' --outfile '/m/$4.part' $args" \
+    || { echo "Converting $repo failed (rerun to resume the download)."; exit 1; }
+  [ "$(head -c 4 "$out.part" 2>/dev/null)" = GGUF ] || { echo "The converted file is not a GGUF; rerun."; exit 1; }
+  mv "$out.part" "$out"; echo "$inputs" > "$stamp"; rm -rf "$src"
+  echo "Built $out ($(( $(stat -c %s "$out") / 1048576 )) MB; checkpoint removed)"
 }
 
 pad_draft() {   # $1 target file, $2 draft file, $3 draft sha256, $4 output: pad the draft's vocabulary, once
@@ -1847,7 +1917,8 @@ install_llamacpp() {
     echo "Would do (dry run, nothing done):"
     echo "  1. Install what's missing: curl, Docker, NVIDIA container toolkit"
     lc_select_quant "$QUANT_SEL"
-    echo "  2. Download $(lc_file "$QUANT_SEL")$( (( ${#LC_PARTS[@]} > 1 )) && echo " + $(( ${#LC_PARTS[@]} - 1 )) more parts") ($((BYTES/1073741824)) GB), check size + GGUF header (sha256 with --verify)"
+    [ -n "$LC_CONVERT" ] && echo "  2. Convert ${LC_CONVERT%%|*} (no GGUF published) to $(lc_file "$QUANT_SEL") here, once: ~20 GB download, ~45 GB free disk; text only, NVFP4 kept as-is" \
+      || echo "  2. Download $(lc_file "$QUANT_SEL")$( (( ${#LC_PARTS[@]} > 1 )) && echo " + $(( ${#LC_PARTS[@]} - 1 )) more parts") ($((BYTES/1073741824)) GB), check size + GGUF header (sha256 with --verify)"
     echo "     from ${LC_REPO%/resolve/*}"
     if [ -n "$LC_LORA" ]; then
       echo "     + LoRA adapter ${LC_LORA%%|*} ($(( $(echo "$LC_LORA" | cut -d'|' -f2) / 1048576 )) MB) from $(echo "$LC_LORA" | cut -d'|' -f4 | sed 's#/resolve/main##')"
@@ -1941,6 +2012,9 @@ install_llamacpp() {
       IFS='|' read -r pf pb ps <<< "$p"
       fetch_gguf "${LC_PART_URL:-$LC_REPO}" "$LC_FILE_PREFIX$LC_FILE_SEP$QUANT_SEL-$pf.gguf" "$pb" "$ps"
     done
+  elif [ -n "$LC_CONVERT" ]; then   # no GGUF published: convert the HF checkpoint here, once
+    IFS='|' read -r cv_repo cv_rev cv_args <<< "$LC_CONVERT"
+    convert_hf "$cv_repo" "$cv_rev" "$cv_args" "$FILE"
   else
     fetch_gguf "$LC_REPO" "$FILE" "$BYTES" "$SHA"
   fi
