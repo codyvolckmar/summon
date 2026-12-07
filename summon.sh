@@ -35,6 +35,7 @@
 #     Granite 4.2 30B [granite42]      IBM dense 30B reasoning model, native 128K (heavy KV)
 #     DaisyRose 27B [daisyrose]        Qwen3.8 + RL-only agent tuning, official GGUFs, in-file MTP layer
 #     Inkling 2 Mini [inklingmini]     TML's looped MoE (26B/3.4B active): agentic top of class, 1M context
+#     Qwen4 35B-A3B [qwen4]            AA index 25, top open model under 150B; 1M context, in-file MTP (b12973)
 #     Uncensored (OBLITERATUS abliterations; never pre-selected), see OBLITERATUS.md:
 #       [qwen38obl] Qwen3.8 27B  [ornith9bobl] Ornith 1.5 9B  [feyospace] feyospace-s1 (cybersecurity ~28B)
 #       [qwen4obl] Qwen4 35B-A3B (hybrid MoE, 1M context; llama.cpp b12973)
@@ -116,7 +117,7 @@ LC_OVERHEAD_MB=3584                             # CUDA context + compute buffers
 # Sysbox runtime can't bind into nested containers, so the first folder that mounts wins. (Named after the first
 # model for compatibility: earlier downloads are found again.)
 LC_DIRS=(/root/.nanbeige /var/lib/nanbeige /var/lib/docker/nanbeige-data)
-LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen38obl qwen4obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
+LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen4 qwen38obl qwen4obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
 lc_model() {   # $1 = model id: sets the LC_* settings of that model
   LC_IMG=$LC_IMAGE              # llama.cpp image for this model (a newer build when the default can't load it)
   LC_LORA="" LC_EXTRA_BYTES=0   # optional LoRA adapter: "file|bytes|sha256|repo URL" (loaded with --lora)
@@ -125,6 +126,10 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
   LC_BLURB=""                   # one-line menu description (the model's own summary, shortened; lives here so it can't drift from the id list)
   LC_ARGS=()                    # extra llama-server arguments (e.g. a repeat penalty the model card requires)
   LC_PARTS=()                   # split GGUF: "NNNNN-of-NNNNN|bytes|sha256" per file, named $prefix$sep$QUANT-$part.gguf
+  # Per-quant split GGUFs (unsloth-style "QUANT/prefix-QUANT-0000N-of-0000N.gguf"): LC_QPARTS[quant] = the parts,
+  # space-separated, and LC_QDIR=1 when each quant sits in its own folder. LC_HOST_BYTES[total bytes] = the exact
+  # bytes llama.cpp keeps in host memory for that quant (overrides LC_HOST_PCT), e.g. a separate PLE-table part.
+  unset LC_QPARTS LC_HOST_BYTES; declare -gA LC_QPARTS=() LC_HOST_BYTES=(); LC_QDIR=0 LC_PART_URL=""
   LC_CTX_TRAIN=262144           # longest context the model was trained for (GGUF <arch>.context_length); never served beyond it
   LC_HOST_PCT=0                 # share of the weights llama.cpp keeps in host memory/disk (never VRAM), e.g. Engram tables
   # Speculative draft: LC_DRAFT_KIND = model (a small model, -md) | mtp (MTP head file, -md) | mtp-inline (MTP layer
@@ -420,6 +425,55 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
       LC_DRAFT_TITLE="Inkling's DSpark drafter" LC_DRAFT_GAIN="faster decoding (draft KV estimated; acceptance unmeasured)"
       LC_REF_Q=IQ4_NL
       LC_SPEED_NOTE="Loops the middle layers 3x: compute per token is ~2x the active-param count. Cap output tokens (loops, vendor)."
+      ;;
+    qwen4)
+      # Qwen4 35B-A3B (Qwen, Apache-2.0, 2026-12-04): hybrid MoE, 35B / 3B active + a 20B n-gram embedding (PLE) +
+      # a 2B MTP layer; 1M context. Artificial Analysis (2026-12-04): Intelligence Index 25, top open model under
+      # 150B (Inkling 2 Mini / Nanbeige 4.3 / Qwen3.8 27B: 20). Verbose: ~175M output tokens on AA's run vs 96M median.
+      # unsloth's GGUFs (most downloaded; rev 400b911): each quant in its own folder, 2 parts. Read from the
+      # Q4_K_XL tensor tables (2026-12-07): part 1 = 40 layers + the MTP layer (blk.40, in-file -> mtp-inline draft),
+      # part 2 = only per_layer_token_embd (the PLE table: 10.7-20.3 GB), which stays in system RAM via -ot ...=CPU,
+      # so LC_HOST_BYTES = part 2 exactly. Arch qwen4exp needs llama.cpp >= b12969: image b12973 (audited).
+      # Cache as qwen4obl: 10 QSA layers, upper bound 25.6 KB/token; the MTP layer is one more QSA layer (2.5 KB).
+      # Card, thinking mode (default, reasoning_effort high): temp 1.0, top_p 0.95, top_k 20, min_p 0.
+      LC_TITLE="Qwen4 35B-A3B" LC_ALIAS=qwen4-35b-a3b
+      LC_BLURB="AA index 25: best open model <150B. 1M context, MTP draft"
+      LC_IMG=$LC_IMAGE_B12973
+      LC_CTX_TRAIN=1048576
+      LC_REPO=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/400b9113d44de8dfb8541a690aebbeaf8f597d3b
+      LC_FILE_PREFIX=Qwen4-35B-A3B
+      LC_QUANTS=(   # unsloth's GGUFs, best first: "quant|total bytes of both parts|split"
+        "UD-Q8_K_XL|62290657568|split"
+        "Q8_0|59993231392|split"
+        "UD-Q6_K_XL|52211487008|split"
+        "UD-Q5_K_XL|43198980896|split"
+        "UD-Q4_K_XL|36239364384|split"
+        "UD-Q3_K_XL|30881001760|split"
+        "UD-Q2_K_XL|27681796384|split"
+      )
+      LC_QDIR=1
+      LC_QPARTS[UD-Q8_K_XL]="00001-of-00002|40530169952|30782cc438e6bf541166a1794252426276413fcb038ad1acd742ebc543011ee8 00002-of-00002|21760487616|537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+      LC_HOST_BYTES[62290657568]=21760487616
+      LC_QPARTS[Q8_0]="00001-of-00002|38232743776|6c05843b3969dfe5cddd363859390cbd3c945442feee71928c03a15ac539ba04 00002-of-00002|21760487616|537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+      LC_HOST_BYTES[59993231392]=21760487616
+      LC_QPARTS[UD-Q6_K_XL]="00001-of-00002|30450999392|106ea147064cf7844dd3c078c294542cdf71280bb71cd9fed33a3cfebbf41f33 00002-of-00002|21760487616|537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e"
+      LC_HOST_BYTES[52211487008]=21760487616
+      LC_QPARTS[UD-Q5_K_XL]="00001-of-00002|27838636640|22db74d363c3e30d1c5d6aee2a73cecbf845cb4d072119bafe2b942cd26639a3 00002-of-00002|15360344256|936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e"
+      LC_HOST_BYTES[43198980896]=15360344256
+      LC_QPARTS[UD-Q4_K_XL]="00001-of-00002|24719106144|df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6 00002-of-00002|11520258240|419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      LC_HOST_BYTES[36239364384]=11520258240
+      LC_QPARTS[UD-Q3_K_XL]="00001-of-00002|19360743520|8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810 00002-of-00002|11520258240|419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      LC_HOST_BYTES[30881001760]=11520258240
+      LC_QPARTS[UD-Q2_K_XL]="00001-of-00002|16161538144|f24fad17c2c44302e95b501338790ab60b71da283e91460c4222a420cf01d406 00002-of-00002|11520258240|419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      LC_HOST_BYTES[27681796384]=11520258240
+      LC_EXPERT_PCT=50
+      LC_KV_F16=$(( 10 * 2 * 512 * 2 + 10 * 2 * 128 * 2 ))   # 25600 bytes/token (upper bound)
+      LC_TEMP=1.0 LC_TOP_P=0.95 LC_TOP_K=20 LC_KWARGS=""
+      LC_ARGS=(-ot "per_layer_token_embd=CPU")
+      LC_DRAFT_KIND=mtp-inline LC_DRAFT_KV_F16=$(( 2 * 512 * 2 + 2 * 128 * 2 ))
+      LC_DRAFT_TITLE="Qwen4's built-in MTP layer" LC_DRAFT_GAIN="faster decoding, no extra download (acceptance unmeasured on Summon)"
+      LC_REF_Q=UD-Q4_K_XL
+      LC_SPEED_NOTE="~3B active per token; ~160 tok/s reported on an RTX PRO 5000. Thinks a lot: give clients max_tokens >= 8192."
       ;;
     qwen38obl)
       # Qwen3.8 27B OBLITERATED V3 (OBLITERATUS, Apache-2.0, 2026-08-19): abliterated Qwen3.8 27B, refusals and
@@ -1069,7 +1123,7 @@ while (( $# )); do
       fi
       exit 0 ;;
     -y) YES=1 ;;
-    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
+    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
     -*) echo "Unknown option: $1"; exit 1 ;;
     *) [ -z "$PORT" ] || { echo "Only one port argument is accepted: '$1'"; exit 1; }; PORT=$1 ;;
   esac
@@ -1151,7 +1205,7 @@ fi
 
 # --- Uninstall: one engine by name, or both (a llama.cpp model name means the whole llama.cpp engine) ---
 if [ "$ACTION" = uninstall ]; then
-  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
+  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
   DIRS=()
   if [ "$TARGET" != ollama ]; then for d in "${LC_DIRS[@]}"; do [ -d "$d" ] && DIRS+=("$d"); done; fi
   if [ "$TARGET" != llamacpp ]; then
@@ -1199,17 +1253,25 @@ fi
 # ======================================================================================================
 # llama.cpp sizing helpers (used by the first menu and the llama.cpp engine)
 # ======================================================================================================
+lc_select_quant() {   # $1 = quant: per-quant split parts -> LC_PARTS / LC_PART_URL (no-op for single-file models)
+  if [ -n "${LC_QPARTS[$1]:-}" ]; then
+    read -r -a LC_PARTS <<< "${LC_QPARTS[$1]}"
+    LC_PART_URL=$LC_REPO; (( LC_QDIR )) && LC_PART_URL="$LC_REPO/$1"
+  fi
+  return 0
+}
+host_bytes() { echo "${LC_HOST_BYTES[$1]:-$(( $1 * LC_HOST_PCT / 100 ))}"; }   # $1 weight bytes -> bytes kept in host memory
 lc_file() {   # $1 = quant -> the file llama-server opens (a split GGUF's first part)
   if (( ${#LC_PARTS[@]} )); then echo "$LC_FILE_PREFIX$LC_FILE_SEP$1-${LC_PARTS[0]%%|*}.gguf"
   else echo "$LC_FILE_PREFIX$LC_FILE_SEP$1.gguf"; fi
 }
 ctx_tiers() { local c; for c in "${LC_CTX_TIERS[@]}"; do (( c <= LC_CTX_TRAIN )) && echo "$c"; done; return 0; }   # tiers this model was trained for
 # weight bytes, ctx, kv bytes/token -> GPU MB (+ LoRA/draft), without the host-only share (LC_HOST_PCT)
-nb_need_mb() { echo $(( ($1 * (100 - LC_HOST_PCT) / 100 + LC_EXTRA_BYTES) / 1048576 + $2 * $3 / 1048576 )); }
+nb_need_mb() { echo $(( ($1 - $(host_bytes "$1") + LC_EXTRA_BYTES) / 1048576 + $2 * $3 / 1048576 )); }
 kv_bytes() { if [ "${1%+ram}" = f16 ]; then echo "$LC_KV_F16"; else echo "$LC_KV_Q8"; fi; }   # "q8_0+ram" -> q8_0
 MOE_MIN_CACHE_PCT=60                           # the GPU expert cache must hold >= 60% of the experts (few RAM reads)
 ram_gpu_mb() {   # MoE with experts in RAM: GPU MB for the non-expert weights + extras + cache (no expert cache)
-  echo $(( $1 * (100 - LC_EXPERT_PCT - LC_HOST_PCT) / 100 / 1048576 + LC_EXTRA_BYTES / 1048576 + $2 * $(kv_bytes "$3") / 1048576 ))
+  echo $(( ($1 * (100 - LC_EXPERT_PCT) / 100 - $(host_bytes "$1")) / 1048576 + LC_EXTRA_BYTES / 1048576 + $2 * $(kv_bytes "$3") / 1048576 ))
 }
 vram_text() {   # $1 weight bytes, $2 ctx, $3 cache type -> "~44G" or, experts in RAM, "~23G+18G RAM"
   if [[ $3 == *+ram ]]; then echo "~$(( (LC_BUDGET_MB + LC_OVERHEAD_MB) / 1024 ))G VRAM + $(( $1 * LC_EXPERT_PCT / 100 / 1073741824 ))G RAM"
@@ -1234,7 +1296,7 @@ fit_kv() {   # $1 = weight bytes, $2 = ctx -> most precise cache that fits (f16,
   for kv in f16 q8_0; do
     if (( $(nb_need_mb "$1" "$2" "$(kv_bytes $kv)") <= LC_BUDGET_MB )); then echo "$kv"; return 0; fi
   done
-  if (( LC_EXPERT_PCT > 0 )) && (( $1 * LC_EXPERT_PCT / 100 / 1048576 + 4096 <= AVAIL_RAM_MB )); then
+  if (( LC_EXPERT_PCT > 0 )) && (( ($1 * LC_EXPERT_PCT / 100 + $(host_bytes "$1")) / 1048576 + 4096 <= AVAIL_RAM_MB )); then
     for kv in f16 q8_0; do
       if (( LC_BUDGET_MB - $(ram_gpu_mb "$1" "$2" "$kv") >= $1 * LC_EXPERT_PCT / 100 / 1048576 * MOE_MIN_CACHE_PCT / 100 )); then
         echo "$kv+ram"; return 0
@@ -1420,7 +1482,7 @@ HAS_WHIPTAIL=0; command -v whiptail >/dev/null && HAS_WHIPTAIL=1
 case "${ENGINE:-}" in llamacpp|llama.cpp) ENGINE=nanbeige ;; esac
 if [ -z "${ENGINE:-}" ] && { [ -n "${ONLY:-}" ] || [ -n "${FAST:-}" ]; }; then ENGINE=ollama; fi
 case "${ENGINE:-}" in
-  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
+  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
   *) echo "ENGINE must be one of: ${LC_MODEL_IDS[*]} ollama (got '$ENGINE')"; exit 1 ;;
 esac
 OL_PICK=""
@@ -1777,13 +1839,14 @@ install_llamacpp() {
     MOE_CACHE_MB=$(( LC_BUDGET_MB - $(ram_gpu_mb "$BYTES" "$CTX_SEL" "$KV_SEL") ))
     (( MOE_CACHE_MB > BYTES * LC_EXPERT_PCT / 100 / 1048576 )) && MOE_CACHE_MB=$(( BYTES * LC_EXPERT_PCT / 100 / 1048576 ))
   fi
-  echo "Plan: $QUANT_SEL weights ($((BYTES/1073741824)) GB$( (( LC_HOST_PCT )) && echo ", $(( BYTES * LC_HOST_PCT / 100 / 1073741824 )) GB of it read from disk")) + $KV_TYPE_SEL K/V at $((CTX_SEL/1024))K context = $(vram_text "$BYTES" "$CTX_SEL" "$KV_SEL")$( (( EXPERTS_RAM )) || echo " of $((FREE_MB/1024)) GB")"
+  echo "Plan: $QUANT_SEL weights ($((BYTES/1073741824)) GB$( (( $(host_bytes "$BYTES") )) && echo ", $(( $(host_bytes "$BYTES") / 1073741824 )) GB of it kept in system RAM / read from disk")) + $KV_TYPE_SEL K/V at $((CTX_SEL/1024))K context = $(vram_text "$BYTES" "$CTX_SEL" "$KV_SEL")$( (( EXPERTS_RAM )) || echo " of $((FREE_MB/1024)) GB")"
   (( EXPERTS_RAM )) && echo "      MoE experts in system RAM ($(( BYTES * LC_EXPERT_PCT / 100 / 1073741824 )) GB of $((AVAIL_RAM_MB/1024)) GB free); $(( MOE_CACHE_MB * 100 / (BYTES * LC_EXPERT_PCT / 100 / 1048576) ))% of them cached on the GPU ($((MOE_CACHE_MB/1024)) GB)"
   (( LC_DRAFT_ON )) && echo "      Draft: $LC_DRAFT_TITLE ($LC_DRAFT_GAIN)"
   if (( DRY_RUN )); then
     echo
     echo "Would do (dry run, nothing done):"
     echo "  1. Install what's missing: curl, Docker, NVIDIA container toolkit"
+    lc_select_quant "$QUANT_SEL"
     echo "  2. Download $(lc_file "$QUANT_SEL")$( (( ${#LC_PARTS[@]} > 1 )) && echo " + $(( ${#LC_PARTS[@]} - 1 )) more parts") ($((BYTES/1073741824)) GB), check size + GGUF header (sha256 with --verify)"
     echo "     from ${LC_REPO%/resolve/*}"
     if [ -n "$LC_LORA" ]; then
@@ -1861,6 +1924,7 @@ install_llamacpp() {
 
   # --- Model download(s): the weights, plus the LoRA adapter if the model has one ---
   local FILE LORA_FILE="" LORA_BYTES LORA_SHA LORA_REPO DRAFT_FILE="" DRAFT_SRC="" PART_FILES=() p pf pb ps need=0 free
+  lc_select_quant "$QUANT_SEL"
   FILE=$(lc_file "$QUANT_SEL")
   mkdir -p "$DDIR/models"
   docker pull -q "$LC_IMG" >/dev/null 2>&1 & local PULL_PID=$!   # pull the ~3 GB image during the download
@@ -1875,7 +1939,7 @@ install_llamacpp() {
     fi
     for p in "${LC_PARTS[@]}"; do
       IFS='|' read -r pf pb ps <<< "$p"
-      fetch_gguf "$LC_REPO" "$LC_FILE_PREFIX$LC_FILE_SEP$QUANT_SEL-$pf.gguf" "$pb" "$ps"
+      fetch_gguf "${LC_PART_URL:-$LC_REPO}" "$LC_FILE_PREFIX$LC_FILE_SEP$QUANT_SEL-$pf.gguf" "$pb" "$ps"
     done
   else
     fetch_gguf "$LC_REPO" "$FILE" "$BYTES" "$SHA"
