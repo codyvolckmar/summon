@@ -45,6 +45,7 @@ Piping a script into a shell gives it root. Read [summon.sh](summon.sh) first; i
 | **Granite 4.2 30B**: IBM's dense 30B reasoning model (vendor: SWE-bench Verified 57, AIME25 89). Heavy KV — 128K wants a q8_0 cache | llama.cpp | 96K (Q3_K_M, q8_0 cache) | 128K, 8-bit weights |
 | **DaisyRose 27B**: Qwen3.8-27B + RL-only tuning on long-horizon agent tasks (vendor: Terminal-Bench 4.1 5.6 → 12.0), in-file MTP layer | llama.cpp | 128K (Q4_K_M, q8_0 cache) | 256K, 8-bit weights |
 | **Inkling 2 Mini**: Thinking Machines' looped MoE, 26B / 3.4B active ×3 passes (vendor: SWE-bench Verified 79.2, TB 2.1 71.6 — top of its class), DSpark draft, 1M context. Sandboxed agents only | llama.cpp | 128K, IQ4_NL | up to 1M (q8_0 cache) |
+| **Qwen3.8 27B NVFP4-QAD (NVIDIA)**: NVIDIA distilled Qwen3.8 into FP4 with the BF16 model as teacher, so it keeps near-BF16 quality at ~4.5 bits (18 GB). NVIDIA ships it for vLLM only; Summon converts it once on your machine with llama.cpp's own converter (text only, NVFP4 kept as-is). FP4 tensor cores on Blackwell (RTX 50 / RTX PRO): the default there | llama.cpp | 32K | 128K+, ~31 GB |
 | **Qwen4 35B-A3B**: Qwen's new hybrid MoE (3B active), **Artificial Analysis index 25, the best open model under 150B**; 1M context, built-in MTP draft. unsloth GGUFs; its 11-20 GB n-gram table stays in RAM. llama.cpp b12973 | llama.cpp | 128K, UD-Q3_K_XL (or Q5 with experts in RAM, ~64 GB RAM) | 128K, UD-Q8_K_XL |
 | **Qwen3.8 27B OBLITERATED**: uncensored Qwen3.8 (OBLITERATUS V3 abliteration; vendor MMLU -2.1pp), thinking off, served with Qwen3.8's own template so tool calls work | llama.cpp | 128K, Q4_K_M | 256K, 8-bit weights |
 | **Qwen4 35B-A3B OBLITERATED**: uncensored Qwen4 MoE (3B active, 1M context; vendor HumanEval 96.3, unverified). Its 13-20 GB n-gram embedding table stays in RAM. Needs llama.cpp b12973 (Summon pulls it for this model) | llama.cpp | 128K, Q4_K_M, experts in RAM (~64 GB RAM) | 128K, 8-bit weights |
@@ -70,7 +71,7 @@ Prices are [Lium](https://lium.io/pricing)'s live asks per GPU on 2026-11-20 and
 ./summon.sh [PORT]                          # the wizard: one menu with every model, sized to your card
 ./summon.sh --auto [PORT]                   # just go: the recommended model, no questions (or GO=1)
 ./summon.sh status                          # what's running, health, last speed, GPU memory
-./summon.sh nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl [PORT]   # skip the menu
+./summon.sh nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl [PORT]   # skip the menu
 ONLY=1,3 ./summon.sh [PORT]                 # pull several Ollama models at once (rows in list order)
 ./summon.sh --dry-run [PORT]                # plan only, installs nothing
 ./summon.sh --connect                       # chat page, API key and client setup of the running server
@@ -90,6 +91,14 @@ When it's done, Summon prints:
 **Access:** llama.cpp models need an **API key**, generated once and kept across reruns (`API_KEY=...` to set your own, `--new-key` to rotate). On your own PC the server only listens on `127.0.0.1`. On a rented pod the port is open and the key is the lock; `TUNNEL=1` adds a free HTTPS URL through a Cloudflare quick tunnel. Cursor needs that, because it calls models from its own servers. `ALLOW_IP=1.2.3.4` adds a firewall on top. Ollama has no API keys, so Ollama models keep the IP lock: firewalled to your SSH IP on rented pods, `127.0.0.1` on your own PC.
 
 **Reboots:** llama.cpp runs in Docker and comes back on its own. Ollama runs as the `summon-ollama` systemd service, so it starts on boot too and re-applies its IP lock (iptables rules don't survive a reboot). Machines without systemd, like many pod containers, fall back to a `screen` session: rerun Summon after a reboot there.
+
+## Text only, by design
+
+Summon serves language models without their vision projectors: no `mmproj` is ever loaded, and checkpoints it converts itself are converted text-only. Every byte of VRAM goes to weights and context, which is what keeps long agent sessions coherent. Images, scans and PDFs belong in a separate OCR or vision step that hands text to the model. (Ollama builds that bundle a projector still carry it; the llama.cpp models don't.)
+
+## FP4 on Blackwell
+
+FP4 weights (NVFP4/MXFP4) only run on tensor cores on Blackwell GPUs: RTX 50, RTX PRO Blackwell, B200/B300. Summon detects the card's compute capability; on Blackwell the menu marks FP4 models "FP4-native here" and pre-selects one that reaches 128K. Other GPUs can still run them, in software, more slowly. Summon only carries quantization-aware FP4 builds (trained or distilled into FP4, like NVIDIA's QAD): plain FP4 conversions are no better than the Q4 K-quants it already offers. Preview a card with `SUMMON_CC=12.0`.
 
 ## How it decides
 

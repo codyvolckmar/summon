@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Qwen3.8 27B NVFP4-QAD** (`qwen38nvfp4`, NVIDIA Open Model Agreement): NVIDIA's quantization-aware distillation of Qwen3.8 27B into NVFP4, near-BF16 quality at ~4.5 bits. NVIDIA ships ModelOpt safetensors for vLLM/SGLang only; llama.cpp b12973's converter keeps NVFP4 tensors as-is, so Summon converts it once on the machine in `ghcr.io/ggml-org/llama.cpp:full-b12973` (pinned revision; text only; MTP layer kept; FP8 layers to Q8_0). In-file MTP draft. ~31 GB at 128K.
+- **Blackwell FP4 lane:** Summon reads the GPU's compute capability. On Blackwell (10.x/12.x) FP4 models show "FP4-native here" and one that reaches 128K is pre-selected; elsewhere they show "No FP4 cores here: slower". Only quantization-aware FP4 builds are carried. `SUMMON_CC` previews a card.
+- **Text only, by design** (README): no vision projectors are loaded; OCR/vision belong in a separate step.
+- Catalog: `LC_CONVERT` (convert an HF checkpoint once when no GGUF exists) and `LC_FP4`. Uninstall also removes the converter image.
+
 - **Qwen4 35B-A3B** (`qwen4`, Qwen, Apache-2.0): stock Qwen4, Artificial Analysis Intelligence Index 25, the top open model under 150B. unsloth's GGUFs (pinned rev 400b911, UD-Q8_K_XL down to UD-Q2_K_XL), llama.cpp b12973. Their part 2 is exactly the per-layer n-gram table, which stays in system RAM (`-ot per_layer_token_embd=CPU`), so the VRAM fit uses its exact size per quant. The MTP layer is in the file: draft on by default. Card thinking-mode sampling (1.0 / 0.95 / top-k 20). Fits: 48 GB+ cards UD-Q8_K_XL at 128K (~45 GB); 24 GB cards UD-Q3_K_XL at 128K, or UD-Q5_K_XL with experts in RAM.
 - Catalog: per-quant split GGUFs in their own folders (`LC_QPARTS`, `LC_QDIR`) and exact host-memory bytes per quant (`LC_HOST_BYTES`); the experts-in-RAM check now counts host-kept tables too.
 - **Fix: Ollama's own installer service is stopped.** `ollama.com/install.sh` enables and starts its own `ollama` unit (and nohups a server where there is no systemd). That second server answered on 11434 with neither the API key nor the IP lock, held VRAM Summon had counted as free, and came back on every reboot. `stop_ollama()` now disables/stops it (and kills a non-systemd one) before `summon-ollama` starts, so switching engines really frees the GPU.
