@@ -45,6 +45,7 @@ Piping a script into a shell gives it root. Read [summon.sh](summon.sh) first; i
 | **Granite 4.2 30B**: IBM's dense 30B reasoning model (vendor: SWE-bench Verified 57, AIME25 89). Heavy KV — 128K wants a q8_0 cache | llama.cpp | 96K (Q3_K_M, q8_0 cache) | 128K, 8-bit weights |
 | **DaisyRose 27B**: Qwen3.8-27B + RL-only tuning on long-horizon agent tasks (vendor: Terminal-Bench 4.1 5.6 → 12.0), in-file MTP layer | llama.cpp | 128K (Q4_K_M, q8_0 cache) | 256K, 8-bit weights |
 | **Inkling 2 Mini**: Thinking Machines' looped MoE, 26B / 3.4B active ×3 passes (vendor: SWE-bench Verified 79.2, TB 2.1 71.6 — top of its class), DSpark draft, 1M context. Sandboxed agents only | llama.cpp | 128K, IQ4_NL | up to 1M (q8_0 cache) |
+| **Qwen4 35B-A3B**: Qwen's new hybrid MoE (3B active), **Artificial Analysis index 25, the best open model under 150B**; 1M context, built-in MTP draft. unsloth GGUFs; its 11-20 GB n-gram table stays in RAM. llama.cpp b12973 | llama.cpp | 128K, UD-Q3_K_XL (or Q5 with experts in RAM, ~64 GB RAM) | 128K, UD-Q8_K_XL |
 | **Qwen3.8 27B OBLITERATED**: uncensored Qwen3.8 (OBLITERATUS V3 abliteration; vendor MMLU -2.1pp), thinking off, served with Qwen3.8's own template so tool calls work | llama.cpp | 128K, Q4_K_M | 256K, 8-bit weights |
 | **Qwen4 35B-A3B OBLITERATED**: uncensored Qwen4 MoE (3B active, 1M context; vendor HumanEval 96.3, unverified). Its 13-20 GB n-gram embedding table stays in RAM. Needs llama.cpp b12973 (Summon pulls it for this model) | llama.cpp | 128K, Q4_K_M, experts in RAM (~64 GB RAM) | 128K, 8-bit weights |
 | **Ornith 1.5 9B OBLITERATED**: uncensored Ornith 9B (vendor MMLU -4pp), thinking off | llama.cpp | 256K, 8-bit weights | 256K, 8-bit weights |
@@ -69,7 +70,7 @@ Prices are [Lium](https://lium.io/pricing)'s live asks per GPU on 2026-11-20 and
 ./summon.sh [PORT]                          # the wizard: one menu with every model, sized to your card
 ./summon.sh --auto [PORT]                   # just go: the recommended model, no questions (or GO=1)
 ./summon.sh status                          # what's running, health, last speed, GPU memory
-./summon.sh nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl [PORT]   # skip the menu
+./summon.sh nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl [PORT]   # skip the menu
 ONLY=1,3 ./summon.sh [PORT]                 # pull several Ollama models at once (rows in list order)
 ./summon.sh --dry-run [PORT]                # plan only, installs nothing
 ./summon.sh --connect                       # chat page, API key and client setup of the running server
