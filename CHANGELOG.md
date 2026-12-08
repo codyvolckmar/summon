@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`qwen4obl` gets an MTP draft:** the stock Qwen4 MTP head (ggml-org Q8_0, 1.9 GB, pinned rev 06c1bf2) as a separate draft file, since the abliterated GGUFs dropped theirs. Community-tested with this abliteration: 61.9% acceptance, decode 12.7-17.6 -> 24.8-31.7 tok/s (RTX 4090). Counted in the VRAM fit; fits are unchanged (A6000: Q8_0 at 128K).
+
 - **Qwen3.8 27B NVFP4-QAD** (`qwen38nvfp4`, NVIDIA Open Model Agreement): NVIDIA's quantization-aware distillation of Qwen3.8 27B into NVFP4, near-BF16 quality at ~4.5 bits. NVIDIA ships ModelOpt safetensors for vLLM/SGLang only; llama.cpp b12973's converter keeps NVFP4 tensors as-is, so Summon converts it once on the machine in `ghcr.io/ggml-org/llama.cpp:full-b12973` (pinned revision; text only; MTP layer kept; FP8 layers to Q8_0). In-file MTP draft. ~31 GB at 128K.
 - **Blackwell FP4 lane:** Summon reads the GPU's compute capability. On Blackwell (10.x/12.x) FP4 models show "FP4-native here" and one that reaches 128K is pre-selected; elsewhere they show "No FP4 cores here: slower". Only quantization-aware FP4 builds are carried. `SUMMON_CC` previews a card.
 - **Text only, by design** (README): no vision projectors are loaded; OCR/vision belong in a separate step.

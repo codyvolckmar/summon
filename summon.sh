@@ -594,7 +594,12 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
       # 256 experts / 8 active (52-58% of each file). A per-layer n-gram embedding table (PLE, 128 x 160M rows) is
       # 37-43% of each file (13.1 GB in Q4_K_M, 20.3 GB in Q6_K/Q8_0): kept in system RAM (-ot ...=CPU, as the GGUF
       # card, Unsloth and ggml-org recommend); LC_HOST_PCT takes the smallest share, so the VRAM fit is conservative.
-      # The GGUFs dropped the MTP block (header says 1 nextn layer, no blk.40 tensors): no draft, n-gram only.
+      # The GGUFs dropped the MTP block (header says 1 nextn layer, no blk.40 tensors), so the draft is the stock Qwen4
+      # MTP head as a separate file: ggml-org's Q8_0 (1.9 GB), pinned to rev 06c1bf2 - the revision manitcor paired
+      # with this abliteration (huggingface.co/manitcor/Qwen4-35B-A3B-OBLITERATED-MTP-experimental, 2026-12-07): 61.9%
+      # draft acceptance (91/147), decode 12.7-17.6 -> 24.8-31.7 tok/s on an RTX 4090, coherent output. Stock head on
+      # an abliterated target: acceptance is lower than on stock Qwen4; greedy output drifts as with any speculation.
+      # The MTP block is one QSA layer: 2 KV heads x 512 + indexer 2 x 128 -> 2560 B/token at f16.
       # Template: Qwen's own (in the GGUF): XML tool calls (qwen3-coder parser), thinking on by default.
       # Card settings, thinking mode: temp 0.7, top_p 0.95, min_p 0.08, top_k off; max_tokens >= 8192.
       LC_TITLE="Qwen4 35B-A3B OBLITERATED" LC_ALIAS=qwen4-35b-obliterated
@@ -612,6 +617,9 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
       LC_KV_F16=$(( 10 * 2 * 512 * 2 + 10 * 2 * 128 * 2 ))   # 25600 bytes/token (upper bound)
       LC_TEMP=0.7 LC_TOP_P=0.95 LC_TOP_K="" LC_KWARGS=""
       LC_ARGS=(-ot "per_layer_token_embd=CPU" --min-p 0.08)
+      LC_DRAFT_KIND=mtp LC_DRAFT_KV_F16=$(( 2 * 512 * 2 + 2 * 128 * 2 ))
+      LC_DRAFT="mtp-Qwen4-35B-A3B-Q8_0.gguf|2006806176|665a2bdff3350c3fece326cb27c93d181ef1a24eeaf7490cc07b9127714ab0e4|https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30"
+      LC_DRAFT_TITLE="stock Qwen4 MTP head (ggml-org)" LC_DRAFT_GAIN="~1.8x decode with this abliteration (61.9% acceptance, community-measured)"
       LC_REF_Q=Q4_K_M
       LC_SPEED_NOTE="~3B active per token. Thinking on: give clients max_tokens >= 8192. Not measured on Summon."
       ;;

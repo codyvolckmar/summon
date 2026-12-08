@@ -38,7 +38,7 @@ Running these by hand is easy to get subtly wrong. Here's what Summon handles.
 - Qwen4 needs llama.cpp from Dec 3 or later, so this model runs on its own image, `server-cuda-b12973`; the rest of Summon stays on the tested b12429.
 - Qwen4's per-layer n-gram embedding table is 37-43% of each file (13-20 GB). It stays in system RAM (`-ot per_layer_token_embd=CPU`), so it never takes VRAM: Q8_0 at 128K needs ~41 GB of VRAM. On 24 GB cards the experts go to RAM too.
 - The card's thinking-mode sampling: temperature 0.7, top-p 0.95, min-p 0.08. Give clients `max_tokens` of 8192 or more.
-- The GGUFs dropped the MTP block, so there's no draft model, only n-gram speculation. Vendor benchmarks only, unverified.
+- The GGUFs dropped the MTP block, so Summon adds the **stock Qwen4 MTP head** as a separate 1.9 GB draft (ggml-org Q8_0, pinned to the revision [manitcor tested](https://huggingface.co/manitcor/Qwen4-35B-A3B-OBLITERATED-MTP-experimental) with this abliteration: 61.9% acceptance, ~1.8x decode on an RTX 4090). `DRAFT=off` skips it. Vendor benchmarks only, unverified.
 
 **Ornith 1.5 9B OBLITERATED**
 - Thinking is off, as the card recommends to avoid thinking loops. The GGUF's own template already has tools.
