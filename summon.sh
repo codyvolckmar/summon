@@ -37,6 +37,7 @@
 #     Inkling 2 Mini [inklingmini]     TML's looped MoE (26B/3.4B active): agentic top of class, 1M context
 #     Qwen3.8 27B NVFP4-QAD [qwen38nvfp4] NVIDIA's QAD FP4 build: near-BF16 quality at 4.5 bits (Blackwell-native)
 #     Qwen4 35B-A3B [qwen4]            AA index 25, top open model under 150B; 1M context, in-file MTP (b12973)
+#     Cascade 3 30B [cascade3]         NVIDIA agentic-coding MoE (3B active), 1M context, tiny KV
 #     Uncensored (OBLITERATUS abliterations; never pre-selected), see OBLITERATUS.md:
 #       [qwen38obl] Qwen3.8 27B  [ornith9bobl] Ornith 1.5 9B  [feyospace] feyospace-s1 (cybersecurity ~28B)
 #       [qwen4obl] Qwen4 35B-A3B (hybrid MoE, 1M context; llama.cpp b12973)
@@ -119,7 +120,7 @@ LC_OVERHEAD_MB=3584                             # CUDA context + compute buffers
 # Sysbox runtime can't bind into nested containers, so the first folder that mounts wins. (Named after the first
 # model for compatibility: earlier downloads are found again.)
 LC_DIRS=(/root/.nanbeige /var/lib/nanbeige /var/lib/docker/nanbeige-data)
-LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen4 qwen38nvfp4 qwen38obl qwen4obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
+LC_MODEL_IDS=(nanbeige qwen38pi ornith35b ornith9b thinkingcap bonsai27b bonsai25 granite42 daisyrose inklingmini qwen4 cascade3 qwen38nvfp4 qwen38obl qwen4obl ornith9bobl feyospace deepseek41obl)   # order = menu order; first that reaches 128K is the default
 lc_model() {   # $1 = model id: sets the LC_* settings of that model
   LC_IMG=$LC_IMAGE              # llama.cpp image for this model (a newer build when the default can't load it)
   LC_LORA="" LC_EXTRA_BYTES=0   # optional LoRA adapter: "file|bytes|sha256|repo URL" (loaded with --lora)
@@ -478,6 +479,40 @@ lc_model() {   # $1 = model id: sets the LC_* settings of that model
       LC_DRAFT_TITLE="Qwen4's built-in MTP layer" LC_DRAFT_GAIN="faster decoding, no extra download (acceptance unmeasured on Summon)"
       LC_REF_Q=UD-Q4_K_XL
       LC_SPEED_NOTE="~3B active per token; ~160 tok/s reported on an RTX PRO 5000. Thinks a lot: give clients max_tokens >= 8192."
+      ;;
+    cascade3)
+      # Nemotron-Labs Cascade 3 30B-A3B (NVIDIA, OpenMDW-1.1, 2026-12-18): 31.6B MoE, ~3B active, post-trained from
+      # Nemotron 3 Nano's base for agentic coding. Vendor: SWE-bench Verified 75.7, Terminal-Bench 2.1 85.3 / 4.1 18.5,
+      # DeepSWE 55.4, GPQA-D 84.8. Not tested by AA when added (2026-12-21).
+      # Read from bartowski's GGUFs (rev c7f1d2f, 2026-12-21): arch nemotron_h_moe, 52 layers = 23 Mamba-2 (small fixed
+      # state) + 23 MoE (128 experts, 6 active) + 6 full attention with 2 KV heads x (128 K + 128 V) -> 6 KB/token at
+      # f16, so 1M context costs 6 GB. No MTP layer and no draft model: n-gram drafts only.
+      # The default b12429 image has the arch: each quant below has every tensor its loader asks for, in the right shape.
+      # 99% of the weights sit in rows that K/IQ quants can't split, so llama.cpp swaps in Q8_0/Q5_1/Q5_0/Q4_x and the
+      # names mislead: Q6_K is Q8_0 in all but name (same size, not offered), Q4_K_M/S are really Q5_0 + Q8_0/Q5_1, and
+      # nothing goes much below 18 GB. Routed experts: 90.9-93% of each file.
+      # Template: NVIDIA's own (identical in the GGUF): XML tool calls (llama.cpp's Qwen3-Coder parser), thinking on.
+      # Card settings: temp 1.0, top_p 0.95, top_k off. Users report very long reasoning before the first action in
+      # coding agents (50K+ tokens, also on BF16; a reasoning cap often ended with no answer): discussions 10 and 12 of
+      # the model repo.
+      LC_TITLE="Cascade 3 30B (NVIDIA)" LC_ALIAS=cascade-3-30b
+      LC_BLURB="Agentic coding MoE, 3B active, 1M context. Can overthink"
+      LC_CTX_TRAIN=1048576          # GGUF context_length
+      LC_REPO=https://huggingface.co/bartowski/Nemotron-Labs-Cascade-3-30B-A3B-GGUF/resolve/c7f1d2f6a84bee199e8f31f2d7ae92b308beb1f5
+      LC_FILE_PREFIX=Nemotron-Labs-Cascade-3-30B-A3B
+      LC_QUANTS=(   # bartowski's GGUFs, best first: "quant|bytes|sha256"
+        "Q8_0|33585503488|82900b52e767786fe6511b198df0c92202a45fbec642801479dcbc16b4f69537"
+        "Q5_K_M|26212523776|b1a8cfbb4d57fc4f65672af7ca24116ece09d82745e0f1da1580df8230aacd42"
+        "Q4_K_M|24725747968|03a38c83897fe361cd2f30dd0e53c86dcbe76049191f590ef5c2ab279415501a"
+        "Q4_K_S|22447528192|93c917fa84ee2c02ff9bb04fc10d708ee3d9d97668df8f9db5769f85e5152a04"
+        "Q4_1|20120376064|3249e861fd164f2384aa82fcdfb13a61966d9dce2752bf9665d319f43e10da64"
+        "Q4_0|18272333056|5cbf353d79c5ce80c30d2ff8b55024e7f7f0391c7cdf233e061ec053b658c3c9"
+      )
+      LC_KV_F16=$(( 6 * 2 * 256 * 2 ))             # 6144 bytes/token
+      LC_EXPERT_PCT=90
+      LC_TEMP=1.0 LC_TOP_P=0.95 LC_TOP_K=0 LC_KWARGS=""
+      LC_REF_Q=Q4_K_M
+      LC_SPEED_NOTE="~3B active per token. Not measured on Summon. Can think for 50K+ tokens (user reports); THINK_BUDGET=N caps it, but may cut off the answer."
       ;;
     qwen38nvfp4)
       # NVIDIA Qwen3.8-27B-NVFP4-QAD (NVIDIA Open Model Agreement; base Qwen3.8-27B, Apache-2.0; 2026-11-04):
@@ -1153,8 +1188,8 @@ while (( $# )); do
         echo
         echo "  $SELF [PORT]                  the wizard: one menu with every model that fits this card"
         echo "  $SELF MODEL_ID [PORT]         skip the menu (nanbeige, qwen38pi, ornith35b, ornith9b, thinkingcap,"
-        echo "                                bonsai27b, bonsai25, granite42, daisyrose, inklingmini, qwen38obl,"
-        echo "                                qwen4obl, ornith9bobl, feyospace, deepseek41obl, ollama)"
+        echo "                                bonsai27b, bonsai25, granite42, daisyrose, inklingmini, cascade3,"
+        echo "                                qwen38obl, qwen4obl, ornith9bobl, feyospace, deepseek41obl, ollama)"
         echo "  $SELF --auto [PORT]           no questions: the recommended model, context and weights"
         echo "  $SELF status | --connect | --lock [PORT] | --uninstall [llamacpp|ollama] [-y]"
         echo "  $SELF --dry-run [PORT]        plan only, installs nothing   (--version for the version)"
@@ -1163,7 +1198,7 @@ while (( $# )); do
       fi
       exit 0 ;;
     -y) YES=1 ;;
-    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
+    nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|cascade3|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|llamacpp|llama.cpp) TARGET=$1 ;;
     -*) echo "Unknown option: $1"; exit 1 ;;
     *) [ -z "$PORT" ] || { echo "Only one port argument is accepted: '$1'"; exit 1; }; PORT=$1 ;;
   esac
@@ -1245,7 +1280,7 @@ fi
 
 # --- Uninstall: one engine by name, or both (a llama.cpp model name means the whole llama.cpp engine) ---
 if [ "$ACTION" = uninstall ]; then
-  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
+  case "$TARGET" in nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|cascade3|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|llama.cpp) TARGET=llamacpp ;; esac
   DIRS=()
   if [ "$TARGET" != ollama ]; then for d in "${LC_DIRS[@]}"; do [ -d "$d" ] && DIRS+=("$d"); done; fi
   if [ "$TARGET" != llamacpp ]; then
@@ -1531,7 +1566,7 @@ HAS_WHIPTAIL=0; command -v whiptail >/dev/null && HAS_WHIPTAIL=1
 case "${ENGINE:-}" in llamacpp|llama.cpp) ENGINE=nanbeige ;; esac
 if [ -z "${ENGINE:-}" ] && { [ -n "${ONLY:-}" ] || [ -n "${FAST:-}" ]; }; then ENGINE=ollama; fi
 case "${ENGINE:-}" in
-  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
+  nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|cascade3|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl|ollama|"") ;;
   *) echo "ENGINE must be one of: ${LC_MODEL_IDS[*]} ollama (got '$ENGINE')"; exit 1 ;;
 esac
 OL_PICK=""

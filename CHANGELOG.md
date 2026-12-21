@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cascade 3 30B** (`cascade3`, NVIDIA Nemotron-Labs, OpenMDW-1.1): 31.6B MoE (3B active) post-trained from Nemotron 3 Nano for agentic coding, 1M context. Vendor: SWE-bench Verified 75.7, Terminal-Bench 2.1 85.3. bartowski's GGUFs (pinned rev c7f1d2f), on the default llama.cpp b12429 (tensor tables checked against its loader). Only 6 of 52 layers keep a cache: 6 KB/token at f16. Most tensors can't use K/IQ quants, so Q6_K is really Q8_0 (not offered) and nothing goes much below 18 GB. Fits: 48 GB cards Q8_0 at up to 1M (~40 GB); 24 GB cards Q4_1 at 128K, or Q5_K_M with experts in RAM. No MTP layer: n-gram drafts only. Users report very long reasoning in coding agents. Not run on real hardware by Summon yet.
+
 - **`qwen4obl` gets an MTP draft:** the stock Qwen4 MTP head (ggml-org Q8_0, 1.9 GB, pinned rev 06c1bf2) as a separate draft file, since the abliterated GGUFs dropped theirs. Community-tested with this abliteration: 61.9% acceptance, decode 12.7-17.6 -> 24.8-31.7 tok/s (RTX 4090). Counted in the VRAM fit; fits are unchanged (A6000: Q8_0 at 128K).
 
 - **Qwen3.8 27B NVFP4-QAD** (`qwen38nvfp4`, NVIDIA Open Model Agreement): NVIDIA's quantization-aware distillation of Qwen3.8 27B into NVFP4, near-BF16 quality at ~4.5 bits. NVIDIA ships ModelOpt safetensors for vLLM/SGLang only; llama.cpp b12973's converter keeps NVFP4 tensors as-is, so Summon converts it once on the machine in `ghcr.io/ggml-org/llama.cpp:full-b12973` (pinned revision; text only; MTP layer kept; FP8 layers to Q8_0). In-file MTP draft. ~31 GB at 128K.

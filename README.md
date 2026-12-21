@@ -47,6 +47,7 @@ Piping a script into a shell gives it root. Read [summon.sh](summon.sh) first; i
 | **Inkling 2 Mini**: Thinking Machines' looped MoE, 26B / 3.4B active ×3 passes (vendor: SWE-bench Verified 79.2, TB 2.1 71.6 — top of its class), DSpark draft, 1M context. Sandboxed agents only | llama.cpp | 128K, IQ4_NL | up to 1M (q8_0 cache) |
 | **Qwen3.8 27B NVFP4-QAD (NVIDIA)**: NVIDIA distilled Qwen3.8 into FP4 with the BF16 model as teacher, so it keeps near-BF16 quality at ~4.5 bits (18 GB). NVIDIA ships it for vLLM only; Summon converts it once on your machine with llama.cpp's own converter (text only, NVFP4 kept as-is). FP4 tensor cores on Blackwell (RTX 50 / RTX PRO): the default there | llama.cpp | 32K | 128K+, ~31 GB |
 | **Qwen4 35B-A3B**: Qwen's new hybrid MoE (3B active), **Artificial Analysis index 25, the best open model under 150B**; 1M context, built-in MTP draft. unsloth GGUFs; its 11-20 GB n-gram table stays in RAM. llama.cpp b12973 | llama.cpp | 128K, UD-Q3_K_XL (or Q5 with experts in RAM, ~64 GB RAM) | 128K, UD-Q8_K_XL |
+| **Cascade 3 30B (NVIDIA)**: Nemotron-Labs Cascade 3, a 30B MoE (3B active) post-trained for agentic coding (vendor: SWE-bench Verified 75.7, Terminal-Bench 2.1 85.3). Only 6 of its 52 layers keep a cache, so 1M context costs ~6 GB. Users report very long reasoning before it acts. bartowski GGUFs, no draft model | llama.cpp | 128K, Q4_1 (or Q5_K_M with experts in RAM, ~32 GB free RAM) | up to 1M, 8-bit weights |
 | **Qwen3.8 27B OBLITERATED**: uncensored Qwen3.8 (OBLITERATUS V3 abliteration; vendor MMLU -2.1pp), thinking off, served with Qwen3.8's own template so tool calls work | llama.cpp | 128K, Q4_K_M | 256K, 8-bit weights |
 | **Qwen4 35B-A3B OBLITERATED**: uncensored Qwen4 MoE (3B active, 1M context; vendor HumanEval 96.3, unverified). Its 13-20 GB n-gram embedding table stays in RAM. Needs llama.cpp b12973 (Summon pulls it for this model) | llama.cpp | 128K, Q4_K_M, experts in RAM (~64 GB RAM) | 128K, 8-bit weights |
 | **Ornith 1.5 9B OBLITERATED**: uncensored Ornith 9B (vendor MMLU -4pp), thinking off | llama.cpp | 256K, 8-bit weights | 256K, 8-bit weights |
@@ -71,7 +72,7 @@ Prices are [Lium](https://lium.io/pricing)'s live asks per GPU on 2026-11-20 and
 ./summon.sh [PORT]                          # the wizard: one menu with every model, sized to your card
 ./summon.sh --auto [PORT]                   # just go: the recommended model, no questions (or GO=1)
 ./summon.sh status                          # what's running, health, last speed, GPU memory
-./summon.sh nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl [PORT]   # skip the menu
+./summon.sh nanbeige|qwen38pi|ornith35b|ornith9b|thinkingcap|bonsai27b|bonsai25|granite42|daisyrose|inklingmini|qwen4|cascade3|qwen38nvfp4|qwen38obl|qwen4obl|ornith9bobl|feyospace|deepseek41obl [PORT]   # skip the menu
 ONLY=1,3 ./summon.sh [PORT]                 # pull several Ollama models at once (rows in list order)
 ./summon.sh --dry-run [PORT]                # plan only, installs nothing
 ./summon.sh --connect                       # chat page, API key and client setup of the running server
@@ -104,7 +105,7 @@ FP4 weights (NVFP4/MXFP4) only run on tensor cores on Blackwell GPUs: RTX 50, RT
 
 - **Only what fits.** The menu lists only models that fit this machine's VRAM (summed over all cards) and, for MoE models with experts in RAM, its free RAM. The rest are named in one line and left out.
 - **Context first, then precision.** Every token reads all the weights plus the part of the cache in use, so reserving a long context costs VRAM, not speed. Summon defaults to 128K with the most precise weights that still fit, and never uses a 4-bit cache.
-- **Never past training.** The context menu goes as far as the card allows, but never beyond what the model was trained for (read from its GGUF or config): 256K for the Qwen3.8, Ornith and feyospace models, 512K for Nanbeige, 1M for DeepSeek V4.1 Flash and Inkling 2 Mini. `CTX=` above that is refused, because quality degrades quietly past it.
+- **Never past training.** The context menu goes as far as the card allows, but never beyond what the model was trained for (read from its GGUF or config): 256K for the Qwen3.8, Ornith and feyospace models, 512K for Nanbeige, 1M for DeepSeek V4.1 Flash, Inkling 2 Mini, Qwen4 and Cascade 3. `CTX=` above that is refused, because quality degrades quietly past it.
 - **Each model's own chat template** (llama.cpp `--jinja`), so native tool calls and thinking blocks work. That's why Nanbeige and Ornith run on llama.cpp: Ollama's builds of them ship without tool support.
 - **Every layer on the GPU** (`--fit off`): if it doesn't fit, it fails loudly instead of silently crawling on the CPU.
 - **Host-RAM prompt cache** so side requests (chat titles, subagents) don't evict a 200K-token conversation.
@@ -175,7 +176,7 @@ Regenerate them with `python3 tools/termshot.py` (drives the real script in a ps
 
 Young project, [MIT licensed](LICENSE). The Nanbeige llama.cpp setup has served real agent work on rented RTX A6000 pods, and ThinkingCap 27B has been run end to end on an L40 ([results](#tested-on-real-hardware)). The full wizard, the Windows/WSL path and the Ornith models have only been tested with dry runs and simulated GPUs so far. Ornith's benchmarks are the vendor's own. Issues and pull requests welcome.
 
-Models belong to their creators and carry their own licences: Nanbeige (Apache-2.0), Ornith (MIT), Bonsai / Granite / DaisyRose / Inkling 2 Mini (Apache-2.0), Ollama models as listed. All four new models' benchmark numbers are the vendors' own; none of them has been run end to end on real hardware by Summon yet.
+Models belong to their creators and carry their own licences: Nanbeige (Apache-2.0), Ornith (MIT), Bonsai / Granite / DaisyRose / Inkling 2 Mini (Apache-2.0), Cascade 3 (OpenMDW-1.1), Ollama models as listed. All four new models' benchmark numbers are the vendors' own; none of them has been run end to end on real hardware by Summon yet.
 
 ## Questions?
 
